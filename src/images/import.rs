@@ -274,6 +274,32 @@ mod tests {
     }
 
     #[test]
+    fn the_format_without_an_initrd_never_changes() {
+        let fixture = Fixture::new("format-without-initrd");
+        let mut spec = spec();
+        spec.as_object_mut().unwrap().remove("initrd");
+        spec["readOnlyDisks"] = json!([]);
+        spec["writeDisks"] = json!([]);
+        fixture.write_spec(&spec);
+
+        let id = fixture.import().unwrap();
+
+        let manifest = fs::read_to_string(fixture.image(&id).join("manifest.json")).unwrap();
+        assert_eq!(
+            manifest,
+            concat!(
+                r#"{"version":1,"kernel":"sha256:bda53947e9ee31b2381cad6b07dc756f83c688f16dce16bd23ac1386099b36b3","#,
+                r#""initrd":null,"kernelArgs":"console=ttyS0","memoryMib":256,"cpus":1,"#,
+                r#""readOnlyDisks":[],"writeDisks":[]}"#,
+            )
+        );
+        assert_eq!(
+            id.to_string(),
+            "sha256:d302a2d3977470ce7fb940c04d8cc114112dba5cd99fec80b6926bfb84605a9e"
+        );
+    }
+
+    #[test]
     fn the_stored_files_are_complete_and_read_only() {
         let fixture = Fixture::new("files");
         let image = fixture.image(&fixture.import().unwrap());
