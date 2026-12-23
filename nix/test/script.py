@@ -181,11 +181,24 @@ def refused_removal(image: str) -> str:
     return output.strip()
 
 
+def copy_source(directory: str) -> None:
+    machine.succeed(f"cp -rL --no-preserve=mode {BOOT_SOURCE} {directory}")
+
+
 def import_variant(change) -> str:
     directory = "/var/lib/variant"
-    machine.succeed(f"cp -rL --no-preserve=mode {BOOT_SOURCE} {directory}")
+    copy_source(directory)
     change(directory)
     image = import_image(directory)
+    machine.succeed(f"rm -r {directory}")
+    return image
+
+
+def import_with_private_modes() -> str:
+    directory = "/var/lib/private-modes"
+    copy_source(directory)
+    machine.succeed(f"chmod 0600 {directory}/*")
+    image = machine.succeed(f"(umask 077; segno-vmd import {directory})").strip()
     machine.succeed(f"rm -r {directory}")
     return image
 
@@ -212,12 +225,66 @@ def stored(image: str) -> str:
     return f"{IMAGES}/{image.removeprefix('sha256:')}"
 
 
-BOOT = import_image(BOOT_SOURCE)
+def store_listing() -> list[str]:
+    listing = machine.succeed(f"find {IMAGES} -printf '%P %y %m %U\\n'")
+    return sorted(listing.splitlines())
+
+
+BOOT = import_with_private_modes()
 # Its copy takes long enough for the test to stop it.
 LARGE = import_variant(add_random_data)
 BROKEN = import_variant(replace_kernel)
 TOO_MUCH_MEMORY = import_variant(with_spec(memoryMib=257))
 TOO_MANY_CPUS = import_variant(with_spec(cpus=2))
+
+with subtest("an import sets each mode"):
+    expected = [" d 700 0", ".admin.lock f 600 0"]
+    for image in [BOOT, LARGE, BROKEN, TOO_MUCH_MEMORY, TOO_MANY_CPUS]:
+        name = image.removeprefix("sha256:")
+        expected += [f"{name} d 700 0", f"{name}/disks d 700 0"]
+        for file in ["manifest.json", "kernel", "initrd", "disks/base", "disks/data"]:
+            expected.append(f"{name}/{file} f 444 0")
+    listing = store_listing()
+    assert listing == sorted(expected), listing
+    state = machine.succeed("stat -c '%a %U' /var/lib/segno-vmd").strip()
+    assert state == "700 root", state
+
+with subtest("the names and modes of the source do not change the ID"):
+    assert import_image(BOOT_SOURCE) == BOOT
+
+with subtest("a hostile image directory leaves the store unchanged"):
+    secret = "/var/lib/secret"
+    hostile = "/var/lib/hostile"
+    machine.succeed(f"echo secret > {secret}", f"chmod 0600 {secret}")
+
+    def refused_import(change, message: str) -> None:
+        copy_source(hostile)
+        change(hostile)
+        before = store_listing()
+        output = machine.fail(f"timeout 10 segno-vmd import {hostile} 2>&1")
+        assert message in output, (message, output)
+        assert store_listing() == before, (message, before)
+        machine.succeed(f"rm -r {hostile}")
+
+    def replace_with(command: str):
+        def change(directory: str) -> None:
+            machine.succeed(f"cd {directory} && rm vmlinux && {command}")
+
+        return change
+
+    def link_to_secret(directory: str) -> None:
+        replace_with(f"ln -s {secret} vmlinux")(directory)
+        # The control: root can read the secret through the link.
+        assert machine.succeed(f"cat {directory}/vmlinux") == "secret\n"
+
+    def name_outside(directory: str) -> None:
+        with_spec(kernel="../secret")(directory)
+        assert machine.succeed(f"cat {directory}/../secret") == "secret\n"
+
+    refused_import(link_to_secret, "vmlinux: Too many levels of symbolic links")
+    refused_import(name_outside, "not the name of a file in the image directory")
+    refused_import(replace_with("mkfifo vmlinux"), "vmlinux: not a regular file")
+    refused_import(replace_with("true"), "vmlinux: No such file or directory")
 
 with subtest("invalid configuration is refused"):
 
@@ -325,6 +392,17 @@ with subtest("the first start copies the disks"):
     first.start(BOOT, "kept", restarted=False)
     disks = guest("kept", "cat /mnt/name /sys/block/vda/ro /sys/block/vdb/ro")
     assert disks.split() == ["data", "1", "0"], disks
+
+with subtest("the client user cannot use the image store"):
+    for command in [f"ls {IMAGES}", f"cat {stored(BOOT)}/manifest.json"]:
+        machine.succeed(command)
+        machine.fail(f"runuser -u segno -- {command}")
+    for command in [f"import {BOOT_SOURCE}", f"remove {TOO_MANY_CPUS}"]:
+        output = machine.fail(f"runuser -u segno -- segno-vmd {command} 2>&1")
+        assert "root" in output, output
+    machine.succeed(f"test -e {stored(TOO_MANY_CPUS)}/manifest.json")
+    lock = machine.succeed(f"stat -c %a {IMAGES}/.use.lock").strip()
+    assert lock == "600", lock
 
 with subtest("stop keeps the disks and a later start boots from them"):
     guest("kept", "echo kept > /mnt/kept && sync")
@@ -601,6 +679,33 @@ with subtest("an image is removed only when no VM needs it"):
     output = machine.fail(f"segno-vmd remove {spare} 2>&1").strip()
     assert output == "segno-vmd: the image is not in the store", output
 
+with subtest("a change of the source after the import does not reach the VM"):
+    pid = main_pid()
+    source = "/var/lib/changing"
+    copy_source(source)
+    with_spec(memoryMib=254)(source)
+    image = import_image(source)
+    machine.succeed(f"for file in {source}/*; do echo changed > $file; done")
+    second.start(image, "imported-later", restarted=False)
+    assert guest("imported-later", "cat /mnt/name") == "data"
+    # The running service must see a new image.
+    assert main_pid() == pid
+    second.stop()
+    second.delete("imported-later")
+    machine.succeed(f"segno-vmd remove {image}", f"rm -r {source}")
+
+with subtest("an image without an initrd boots from its read-only disk"):
+    image = import_image("/etc/boot-image-without-initrd")
+    machine.succeed(f"test ! -e {stored(image)}/initrd")
+    second.start(image, "no-initrd", restarted=False)
+    # The start does not wait for the guest, so only a command shows that it booted.
+    arguments = guest("no-initrd", "cat /proc/cmdline").split()
+    assert {"root=/dev/vda", "ro"} <= set(arguments), arguments
+    machine.succeed(f"test ! -e /proc/{vm_pid('no-initrd')}/root/initrd")
+    second.stop()
+    second.delete("no-initrd")
+    machine.succeed(f"segno-vmd remove {image}")
+
 with subtest("a killed service leaves no VM"):
     second.start(BOOT, "one", restarted=True)
     third.start(BOOT, "two", restarted=True)
@@ -625,15 +730,23 @@ with subtest("the service dies during the first start"):
     second.stop()
     assert_clean()
 
+def stop_next_copy() -> None:
+    machine.succeed(
+        "systemd-run --unit=stop-copy --collect /run/current-system/sw/bin/sh -c"
+        " 'until /run/current-system/sw/bin/pkill -STOP -x cp; do :; done'"
+    )
+
+
+def wait_for_the_stopped_copy() -> None:
+    machine.wait_until_fails("systemctl is-active stop-copy", timeout=60)
+
+
 with subtest("a kill during the disk copy"):
 
     def stop_the_copy(client: Client) -> None:
-        machine.succeed(
-            "systemd-run --unit=stop-copy --collect /run/current-system/sw/bin/sh -c"
-            " 'until /run/current-system/sw/bin/pkill -STOP -x cp; do :; done'"
-        )
+        stop_next_copy()
         client.post({"request": "start", "image": LARGE, "vm": "large"})
-        machine.wait_until_fails("systemctl is-active stop-copy", timeout=60)
+        wait_for_the_stopped_copy()
         machine.succeed(f"test -e {STATE}/.new-large", f"test ! -e {STATE}/large")
 
     def assert_no_copy() -> None:
@@ -658,6 +771,30 @@ with subtest("a kill during the disk copy"):
     second.stop()
     second.delete("large")
     assert_clean()
+
+with subtest("a kill during an import"):
+    source = "/var/lib/killed"
+    copy_source(source)
+    with_spec(memoryMib=253)(source)
+    before = store_listing()
+
+    stop_next_copy()
+    # `KillMode=process` keeps the `cp` alive, as a kill from a shell does.
+    machine.succeed(
+        "systemd-run --unit=import --collect --property=KillMode=process"
+        f" /run/current-system/sw/bin/segno-vmd import {source}"
+    )
+    wait_for_the_stopped_copy()
+    machine.succeed("systemctl kill -s KILL --kill-whom=main import")
+    machine.wait_until_fails("systemctl is-active import", timeout=30)
+    machine.succeed("pgrep -x cp", f"ls -d {IMAGES}/.new-*")
+
+    image = import_image(source)
+    machine.succeed(f"rm -r {source}", "pkill -KILL -x cp")
+    machine.wait_until_fails("pgrep -x cp", timeout=30)
+    machine.succeed(f"segno-vmd remove {image}")
+    listing = store_listing()
+    assert listing == before, listing
 
 with subtest("a kill at each short stage of a start"):
     TRACE = "/tmp/trace"

@@ -32,7 +32,10 @@ pkgs.testers.runNixOSTest {
 
     environment.systemPackages = [pkgs.curl pkgs.python3 pkgs.socat pkgs.strace guest-run];
 
-    environment.etc."boot-image".source = import ./guest.nix {inherit pkgs;};
+    environment.etc = {
+      "boot-image".source = import ./guest.nix {inherit pkgs;};
+      "boot-image-without-initrd".source = import ./guest-without-initrd.nix {inherit pkgs;};
+    };
 
     services.segno-vmd = {
       enable = true;
