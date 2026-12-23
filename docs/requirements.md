@@ -70,7 +70,7 @@ Rules:
 - A Nix flake with the package, a development shell, a NixOS module and checks. `/home/brunhild/repositories/math-rocks` and `/home/brunhild/repositories/kdson` show the usual style.
 - `nix flake check` runs the lints, the unit tests and a NixOS VM test with real nested Firecracker VMs. This host supports nested virtualization.
 - The NixOS test covers: start, stop, restart from the disks, delete, a killed client, a killed service, another user who is refused, user IDs that differ between VMs, and the refused requests.
-- Code is explicit and readable in one pass. Comments explain only why. Documentation uses short, simple sentences.
+- Code is explicit and readable in one pass. If a comment explains what a function does or what its result means, change the name or the type. Comment only on an edge case, an external constraint or a business decision. Documentation uses short, simple sentences.
 - Never run anything as root on this host, and never install the module on it. Root is used only inside the NixOS test VM.
 
 ## Known facts about Firecracker 1.18.0
