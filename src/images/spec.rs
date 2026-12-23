@@ -217,7 +217,6 @@ impl<File> ImageDisks<File> {
         &self.read_only
     }
 
-    /// Each VM gets its own copy of these.
     pub fn writable(&self) -> &[Disk<File>] {
         &self.writable
     }

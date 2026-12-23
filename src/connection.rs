@@ -161,6 +161,9 @@ impl From<OpenImageError> for RequestError {
             OpenImageError::Damaged(damage) => Self::Internal {
                 reason: format!("damaged image: {}", damage.cause()),
             },
+            OpenImageError::Store(error) => Self::Internal {
+                reason: format!("image store: {}", error.io_error()),
+            },
         }
     }
 }
@@ -172,7 +175,15 @@ impl From<StartFailure> for RequestError {
             StartError::Disks(PrepareError::ImageRecord(error)) => Self::Internal {
                 reason: format!("image record of the VM: {}", error.cause()),
             },
-            error => Self::StartFailed {
+            error @ (StartError::Disks(
+                PrepareError::MissingDisk(_)
+                | PrepareError::ClientClosed
+                | PrepareError::Copy { .. }
+                | PrepareError::Path(_),
+            )
+            | StartError::Path(_)
+            | StartError::Connect(_)
+            | StartError::Request(_)) => Self::StartFailed {
                 reason: error.to_string(),
                 console: failure.console,
             },

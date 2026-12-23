@@ -4,7 +4,6 @@ use serde::{Deserialize, Serialize};
 
 const PREFIX: &str = "sha256:";
 
-/// The digest of the manifest of an image.
 #[derive(Clone, PartialEq, Eq, Debug, Deserialize, Serialize)]
 pub struct ImageId(Digest);
 

@@ -6,7 +6,9 @@ use crate::vm::disks::{self, DiskStore, ImageRecordError};
 
 pub fn remove(images: &ImageStore, disks: &DiskStore, id: &ImageId) -> Result<(), RemoveError> {
     let change = images.lock_for_change()?;
-    let starts_excluded = change.exclude_starts()?.ok_or(RemoveError::VmStarting)?;
+    let starts_excluded = change
+        .try_exclude_starts()?
+        .ok_or(RemoveError::VmStarting)?;
 
     if !starts_excluded.is_stored(id)? {
         return Err(RemoveError::NotStored);

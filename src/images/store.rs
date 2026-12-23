@@ -50,7 +50,6 @@ impl ImageStore {
         })
     }
 
-    /// Waits while another command changes the store.
     pub fn lock_for_change(&self) -> Result<StoreChange<'_>, PathError> {
         let path = self.directory.join(".admin.lock");
         let lock = open_lock(&path)?;
@@ -75,7 +74,6 @@ fn open_lock(path: &Path) -> Result<File, PathError> {
         .map_err(|error| PathError::new(path, error))
 }
 
-/// The store keeps the image until the lease ends.
 pub struct LeasedImage {
     id: ImageId,
     image: Image,
@@ -97,7 +95,7 @@ impl LeasedImage {
 }
 
 struct UseLock {
-    _file: File,
+    file: File,
 }
 
 impl UseLock {
@@ -109,19 +107,27 @@ impl UseLock {
         file.lock_shared()
             .map_err(|error| PathError::new(&path, error))?;
 
-        Ok(Self { _file: file })
+        Ok(Self { file })
     }
 
-    /// `None` while another process or thread holds the lock.
     fn try_exclusive(images: &Path) -> Result<Option<Self>, PathError> {
         let path = images.join(".use.lock");
         let file = open_lock(&path)?;
 
         match file.try_lock() {
-            Ok(()) => Ok(Some(Self { _file: file })),
+            Ok(()) => Ok(Some(Self { file })),
             Err(TryLockError::WouldBlock) => Ok(None),
             Err(TryLockError::Error(error)) => Err(PathError::new(&path, error)),
         }
+    }
+}
+
+impl Drop for UseLock {
+    /// A child that another thread forks has a copy of the descriptor until its `exec`.
+    /// Without the unlock, that copy keeps the lock.
+    fn drop(&mut self) {
+        // After a failure, the lock ends when the last copy closes.
+        let _ = self.file.unlock();
     }
 }
 
@@ -130,6 +136,7 @@ pub enum OpenImageError {
     Unknown,
     TooLarge,
     Damaged(DamagedImage),
+    Store(PathError),
 }
 
 impl From<DamagedImage> for OpenImageError {
@@ -140,7 +147,7 @@ impl From<DamagedImage> for OpenImageError {
 
 impl From<PathError> for OpenImageError {
     fn from(error: PathError) -> Self {
-        Self::Damaged(DamagedImage::Path(error))
+        Self::Store(error)
     }
 }
 
@@ -234,8 +241,7 @@ impl StoreChange<'_> {
         Ok(staged)
     }
 
-    /// `None` while a VM starts.
-    pub fn exclude_starts(&self) -> Result<Option<StartsExcluded<'_>>, PathError> {
+    pub fn try_exclude_starts(&self) -> Result<Option<StartsExcluded<'_>>, PathError> {
         let lock = UseLock::try_exclusive(&self.store.directory)?;
 
         Ok(lock.map(|lock| StartsExcluded {
@@ -245,7 +251,6 @@ impl StoreChange<'_> {
     }
 }
 
-/// No VM can start until this ends.
 pub struct StartsExcluded<'a> {
     store: &'a ImageStore,
     lock: UseLock,
@@ -398,6 +403,14 @@ mod tests {
         let fixture = Fixture::new("unknown");
 
         assert!(matches!(fixture.refusal('b'), OpenImageError::Unknown));
+    }
+
+    #[test]
+    fn a_lock_that_does_not_open_is_not_a_damaged_image() {
+        let fixture = Fixture::new("lock");
+        fs::create_dir(fixture.store.directory.join(".use.lock")).unwrap();
+
+        assert!(matches!(fixture.refusal('a'), OpenImageError::Store(_)));
     }
 
     #[test]
