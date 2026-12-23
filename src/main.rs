@@ -19,6 +19,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::thread;
+use std::time::Duration;
 
 use crate::config::ConfigError;
 use crate::connection::Environment;
@@ -27,6 +28,9 @@ use crate::log::Event;
 use crate::registry::Registry;
 use crate::vm::VmHost;
 use crate::vm::disks::{self, DiskStore};
+
+/// Without open file descriptors or threads left, each accept fails at once.
+const ACCEPT_RETRY: Duration = Duration::from_secs(1);
 
 fn main() -> ExitCode {
     match run() {
@@ -78,6 +82,7 @@ fn run() -> Result<(), ServiceError> {
                 reason: error.to_string(),
             }
             .write();
+            thread::sleep(ACCEPT_RETRY);
         }
     }
 
