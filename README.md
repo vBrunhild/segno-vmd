@@ -38,7 +38,7 @@ Options under `services.segno-vmd`:
 |---|---|
 | `enable` | Turns the service on. |
 | `package` | The `segno-vmd` package. |
-| `user` | The only user who may connect. It must exist in `/etc/passwd`. The module does not create it. |
+| `user` | The only user who may connect. It must exist in `/etc/passwd`. It cannot be root or a user of the VMs. The module does not create it. |
 | `maxVms` | How many VMs may run at the same time. |
 | `images.<name>.kernel` | An uncompressed kernel (`vmlinux`). |
 | `images.<name>.initrd` | The initrd. |
@@ -60,7 +60,7 @@ The service refuses to start if a configured file does not meet these rules:
   A sticky directory, such as `/nix/store`, is allowed.
 - Kernel, initrd, read-only disks and snapshot files are readable by all users.
 
-Image files cannot be under `/home`, `/root` or `/tmp`.
+Image files cannot be under `/home`, `/root`, `/tmp` or `/var/tmp`.
 The service cannot see these directories.
 
 A change of the configuration restarts the service. This stops all VMs.
@@ -102,7 +102,7 @@ The VM stops when the connection closes. A half-closed connection counts as clos
 | Error type | Fields | Meaning |
 |---|---|---|
 | `unknown_image` | | No image has this name. |
-| `vm_already_running` | | A VM with this ID runs. |
+| `vm_already_running` | | A VM with this ID runs, starts, stops or is being deleted. |
 | `vm_limit_reached` | | `maxVms` VMs run. |
 | `start_failed` | `reason`, `console` | The VM did not start. `console` is the end of its console output. |
 | `invalid_request` | `reason` | The request is wrong. |
@@ -118,7 +118,7 @@ It restores the snapshot of the image. Without a snapshot it boots.
 Each later start boots from these disks. It never restores the snapshot.
 The answer has `"restarted":true`.
 
-If a first start fails before the guest ran, the copies are removed.
+If a first start fails for any reason, the copies are removed.
 The next start is a first start again.
 If the service dies during a first start, the copies stay. The next start boots from them.
 
@@ -130,6 +130,12 @@ Data that the guest flushed can be lost if the host loses power.
 A later start with another image that has the same write disk names works.
 It boots the old disks with the new kernel and the new read-only disks.
 Use `delete` first if this is not wanted.
+
+## Logs
+
+The service writes one JSON object per line to stderr. The journal of the unit holds them.
+The field `event` names the event, for example `start_failed`.
+A log line never holds output of a guest.
 
 ## Duties of the worker
 
