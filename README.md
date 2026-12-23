@@ -55,8 +55,8 @@ sha256:9f2c…
 The command copies the image into a store that only root can reach, and prints the image ID.
 The import is the approval: the client can start each image in the store, and no other image.
 
-**Import only from a directory that the client cannot write.**
-Otherwise the client can change the files after you looked at them.
+**Import only if the client cannot change the files, the directory or any parent directory.**
+Otherwise the client can replace the content after you looked at it.
 
 ### Format
 
@@ -77,7 +77,7 @@ Otherwise the client can change the files after you looked at them.
 |---|---|
 | `version` | Always 1. |
 | `kernel` | An uncompressed kernel (`vmlinux`). |
-| `initrd` | Optional. Without it, the kernel needs built-in drivers for its root disk. |
+| `initrd` | Optional. Without it, the kernel needs built-in drivers for virtio-mmio, virtio block devices and the file system of its root disk. |
 | `kernelArgs` | The kernel command line. |
 | `memoryMib` | The memory of the guest. |
 | `cpus` | 1 to 32. |
@@ -117,8 +117,10 @@ pkgs.runCommand "my-image" {} ''
 
 ### Example without Nix
 
-The kernel needs built-in drivers for virtio block devices and ext4.
+The kernel needs built-in drivers for virtio-mmio, virtio block devices and ext4.
 `rootfs` is a directory with the files of the guest, for example from `docker export`.
+It needs an init program at `/sbin/init`, and a program that listens on vsock for the client.
+Container images often have neither. Add them before you make the disk.
 
 ```
 mkdir my-image
@@ -147,6 +149,8 @@ sudo segno-vmd remove sha256:9f2c…
 
 The command refuses if the disks of a VM need the image, and names these VMs. Delete them first.
 It also refuses while a VM starts. Try again then.
+It also refuses if the image record of any VM is missing or damaged, because that VM can need the image.
+The message names the record. Delete that VM first.
 
 The client can block a removal, because it can start VMs and keep their disks.
 To remove an image in any case:
