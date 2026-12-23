@@ -9,7 +9,7 @@ STATE = "/var/lib/segno-vmd/vms"
 CGROUP = "/sys/fs/cgroup/system.slice/segno-vmd.service"
 BAD = "/var/lib/bad-config"
 
-# Succeeds when nothing of a VM is left. The mounts are only visible to the service.
+# The mounts are only visible to the service.
 CLEAN = (
     "! pgrep -x 'firecracker|jailer'"
     " && ! grep /run/segno-vmd/jails"
@@ -52,8 +52,6 @@ def kill_service() -> None:
 
 
 class Client:
-    """A connection to the service, like the one of the worker."""
-
     count = 0
 
     def __init__(self) -> None:
@@ -75,7 +73,6 @@ class Client:
         )
 
     def post(self, request: object) -> None:
-        """Sends a request and does not wait for the answer."""
         line = request if isinstance(request, str) else json.dumps(request)
         machine.succeed(f"echo {shlex.quote(line)} >> {self.directory}/in")
         self.posted += 1
@@ -87,6 +84,11 @@ class Client:
             f"test $(wc -l < {out}) -ge {self.posted}", timeout=120
         )
         return json.loads(machine.succeed(f"sed -n {self.posted}p {out}"))
+
+    def assert_unanswered(self) -> None:
+        machine.succeed(
+            f"test $(wc -l < {self.directory}/out) -eq {self.posted - 1}"
+        )
 
     def start(self, image: str, vm: str, restarted: bool) -> None:
         answer = self.send({"request": "start", "image": image, "vm": vm})
@@ -112,7 +114,6 @@ class Client:
         return answer["error"]
 
     def kill(self) -> None:
-        """This is a killed worker."""
         machine.succeed(f"systemctl kill -s KILL {self.unit}")
 
 
@@ -501,8 +502,7 @@ with subtest("a client that is killed during a start leaves no VM"):
     client = Client()
     client.post({"request": "start", "image": "boot", "vm": "half"})
     wait_for_a_vm_process()
-    # The start is still in progress.
-    machine.succeed(f"test ! -s {client.directory}/out")
+    client.assert_unanswered()
     client.kill()
     wait_until_clean(10)
     set_freeze(False)
@@ -567,8 +567,7 @@ with subtest("the service dies during the first start"):
     set_freeze(True)
     second.post({"request": "start", "image": "warm", "vm": "interrupted"})
     wait_for_a_vm_process()
-    # The start is still in progress: there is no answer yet.
-    machine.succeed(f"test $(wc -l < {second.directory}/out) -eq {second.posted - 1}")
+    second.assert_unanswered()
     kill_service()
     wait_until_clean()
     second = Client()
@@ -586,7 +585,6 @@ with subtest("a kill during the disk copy"):
         )
         client.post({"request": "start", "image": "large", "vm": "large"})
         machine.wait_until_fails("systemctl is-active stop-copy", timeout=60)
-        # The copy is not complete.
         machine.succeed(f"test -e {STATE}/.new-large", f"test ! -e {STATE}/large")
 
     def assert_no_copy() -> None:
@@ -614,7 +612,6 @@ with subtest("a kill at each short stage of a start"):
     TRACE = "/tmp/trace"
 
     def pause_start(client: Client, vm: str, call: str, when: int, text: str) -> None:
-        """Returns while the service waits before the given system call."""
         machine.succeed(
             f"rm -f {TRACE}",
             "systemd-run --unit=trace --collect /run/current-system/sw/bin/strace"
@@ -626,8 +623,9 @@ with subtest("a kill at each short stage of a start"):
         )
         client.post({"request": "start", "image": "warm", "vm": vm})
         machine.wait_until_succeeds(f"grep -q {shlex.quote(text)} {TRACE}", timeout=60)
-        # The start is still in progress.
-        machine.succeed(f"test ! -s {client.directory}/out")
+        # `strace` adds the result only after the call, so the service still waits before it.
+        machine.fail(f"grep {shlex.quote(text)} {TRACE} | grep -q ' = '")
+        client.assert_unanswered()
 
     stages = [
         ("mount", "mount", 1, "mount("),
