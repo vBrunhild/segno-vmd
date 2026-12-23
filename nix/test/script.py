@@ -164,6 +164,10 @@ config = json.loads(machine.succeed(f"cat {config_file}"))
 
 with subtest("make the snapshot"):
     machine.succeed(f"unshare --mount make-snapshot {config_file}")
+    # The file system ignores what follows it. Random data, because `cp` skips zeros.
+    machine.succeed(
+        "cd /var/lib/fixtures && cp data large && head -c 400M /dev/urandom >> large"
+    )
 
 with subtest("invalid configuration is refused"):
 
@@ -190,6 +194,10 @@ with subtest("invalid configuration is refused"):
     refused_config(lambda bad: None, "not the supervisor cgroup")
     refused_config(lambda bad: bad.update(extra=1), "unknown field")
     refused_config(lambda bad: bad.update(user="nosuchuser"), "unknown user: nosuchuser")
+    refused_config(lambda bad: bad.update(user="root"), "must not be root: root")
+    refused_config(
+        lambda bad: bad.update(user="vm-range"), "in the range of the VMs: vm-range"
+    )
     refused_config(
         replaced(["images", "boot", "writeDisks", 0, "name"], "a-b"),
         "invalid disk name: a-b",
@@ -218,6 +226,12 @@ with subtest("invalid configuration is refused"):
         )
         refused_config(replaced(keys, copy), f"{copy}: writable by group or others")
         machine.succeed(f"rm -r {BAD}/{number}")
+
+    renamed = f"{BAD}/firecracker-1.18"
+    machine.succeed(f"cp {config['firecracker']} {renamed}")
+    refused_config(
+        replaced(["firecracker"], renamed), f"{renamed}: the file name is not firecracker"
+    )
 
     kernel = ["images", "boot", "kernel"]
     machine.succeed(
@@ -382,6 +396,24 @@ with subtest("shared files are not copied"):
             read_only = {"ro", "nosuid", "nodev", "noexec"}
             assert read_only <= set(options[path]), (path, options[path])
 
+with subtest("a VM user reaches no other VM"):
+
+    def as_user_of(vm: str, command: str) -> str:
+        uid = user_ids[vm]
+        return (
+            f"setpriv --reuid={uid} --regid={uid} --clear-groups"
+            f" sh -c {shlex.quote(command)}"
+        )
+
+    for vm, other in [("one", "two"), ("two", "one")]:
+        read_disk = "head -c 1 /proc/{}/root/disks/data > /dev/null"
+        # The controls: the same commands work on the VM of the user.
+        machine.succeed(as_user_of(vm, f"kill -0 {pids[vm]}"))
+        machine.succeed(as_user_of(vm, read_disk.format(pids[vm])))
+
+        machine.fail(as_user_of(vm, f"kill -0 {pids[other]}"))
+        machine.fail(as_user_of(vm, read_disk.format(pids[other])))
+
 with subtest("limits of a VM"):
     for pid in pids.values():
         path = machine.succeed(f"cut -d: -f3 /proc/{pid}/cgroup").strip()
@@ -423,6 +455,39 @@ with subtest("the guest connects out only to existing sockets"):
     )
     machine.succeed("systemctl stop port-53")
 
+with subtest("a symlink in the vsock directory does not lead the guest to the host"):
+    # All users can reach the target, so only the jail can stop the guest.
+    target = "/run/host-service/socket"
+    machine.succeed(
+        "mkdir -m 0755 /run/host-service",
+        "systemd-run --unit=host-service /run/current-system/sw/bin/socat"
+        f" UNIX-LISTEN:{target},fork,mode=0666 SYSTEM:'echo from-host'",
+        f"runuser -u segno -- ln -s {target} {vsock}_55",
+    )
+    machine.wait_until_succeeds(f"test -S {target}")
+    answer = machine.succeed(
+        as_user_of("one", f"socat -u UNIX-CONNECT:{target} -")
+    ).strip()
+    assert answer == "from-host", answer
+
+    answer = guest(
+        "one", "socat -u VSOCK-CONNECT:2:55 - 2>/dev/null && echo open || echo closed"
+    )
+    assert answer == "closed", answer
+    machine.succeed("systemctl stop host-service")
+
+with subtest("a stop does not follow a symlink in the vsock directory"):
+    # The service can write there, so only its own care protects the files.
+    canary = "/var/lib/segno-vmd/canary"
+    machine.succeed(
+        f"mkdir {canary} && touch {canary}/file",
+        f"runuser -u segno -- ln -s {canary} {VSOCK}/two/link",
+    )
+    second.stop()
+    machine.succeed(f"test ! -e {VSOCK}/two", f"test -e {canary}/file")
+    machine.succeed(f"rm -r {canary}")
+    second.start("boot", "two", restarted=True)
+
 with subtest("a killed client leaves no VM"):
     second.stop()
     first.kill()
@@ -441,6 +506,8 @@ with subtest("a client that is killed during a start leaves no VM"):
     client.kill()
     wait_until_clean(10)
     set_freeze(False)
+    second.start("boot", "half", restarted=False)
+    second.stop()
 
 with subtest("a start that fails"):
     error = second.refused(
@@ -450,6 +517,15 @@ with subtest("a start that fails"):
     assert error["reason"].startswith("PUT /actions: "), error
     assert error["console"], error
     assert_clean()
+    machine.succeed(f"test ! -e {STATE}/broken")
+
+with subtest("each log line is a JSON event"):
+    lines = machine.succeed(
+        "journalctl --sync; journalctl -o cat _SYSTEMD_UNIT=segno-vmd.service"
+    ).splitlines()
+    events = [json.loads(line) for line in lines]
+    failed_vms = [event["vm"] for event in events if event["event"] == "start_failed"]
+    assert "broken" in failed_vms, events
 
 with subtest("a start that takes too long"):
     set_freeze(True)
@@ -500,6 +576,105 @@ with subtest("the service dies during the first start"):
     assert not was_restored("interrupted")
     second.stop()
     assert_clean()
+
+with subtest("a kill during the disk copy"):
+
+    def stop_the_copy(client: Client) -> None:
+        machine.succeed(
+            "systemd-run --unit=stop-copy --collect /run/current-system/sw/bin/sh -c"
+            " 'until /run/current-system/sw/bin/pkill -STOP -x cp; do :; done'"
+        )
+        client.post({"request": "start", "image": "large", "vm": "large"})
+        machine.wait_until_fails("systemctl is-active stop-copy", timeout=60)
+        # The copy is not complete.
+        machine.succeed(f"test -e {STATE}/.new-large", f"test ! -e {STATE}/large")
+
+    def assert_no_copy() -> None:
+        machine.wait_until_succeeds(
+            f"! pgrep -x cp && test ! -e {STATE}/.new-large", timeout=30
+        )
+        machine.succeed(f"test ! -e {STATE}/large")
+
+    client = Client()
+    stop_the_copy(client)
+    client.kill()
+    assert_no_copy()
+
+    stop_the_copy(second)
+    kill_service()
+    assert_no_copy()
+
+    second = Client()
+    second.start("large", "large", restarted=False)
+    second.stop()
+    second.delete("large")
+    assert_clean()
+
+with subtest("a kill at each short stage of a start"):
+    TRACE = "/tmp/trace"
+
+    def pause_start(client: Client, vm: str, call: str, when: int, text: str) -> None:
+        """Returns while the service waits before the given system call."""
+        machine.succeed(
+            f"rm -f {TRACE}",
+            "systemd-run --unit=trace --collect /run/current-system/sw/bin/strace"
+            f" -f -p {main_pid()} -o {TRACE} -e trace={call}"
+            f" -e inject={call}:delay_enter=20s:when={when}",
+        )
+        machine.wait_until_succeeds(
+            f"grep -q '^TracerPid:.*[1-9]' /proc/{main_pid()}/status", timeout=30
+        )
+        client.post({"request": "start", "image": "warm", "vm": vm})
+        machine.wait_until_succeeds(f"grep -q {shlex.quote(text)} {TRACE}", timeout=60)
+        # The start is still in progress.
+        machine.succeed(f"test ! -s {client.directory}/out")
+
+    stages = [
+        ("mount", "mount", 1, "mount("),
+        ("load", "sendto", 1, "PUT /snapshot/load"),
+        ("handover", "lchown", 1, "lchown("),
+        ("resume", "sendto", 2, "PATCH /vm"),
+    ]
+    for stage, call, when, text in stages:
+        vm = f"client-{stage}"
+        client = Client()
+        pause_start(client, vm, call, when, text)
+        client.kill()
+        wait_until_clean(60)
+        machine.succeed("systemctl stop trace")
+        second = Client()
+        answer = second.send({"request": "start", "image": "warm", "vm": vm})
+        assert answer["ok"] is True, answer
+        # Firecracker may have accepted the resume, so the guest may have run.
+        assert stage == "resume" or answer["restarted"] is False, answer
+        second.stop()
+        assert_clean()
+
+        vm = f"service-{stage}"
+        client = Client()
+        pause_start(client, vm, call, when, text)
+        kill_service()
+        wait_until_clean(60)
+        machine.succeed("systemctl stop trace || true")
+        second = Client()
+        second.start("warm", vm, restarted=True)
+        second.stop()
+        assert_clean()
+
+with subtest("the service restarts after many quick kills"):
+    machine.succeed(
+        "pid() { systemctl show -p MainPID --value segno-vmd; }\n"
+        "for _ in $(seq 10); do\n"
+        "  old=$(pid)\n"
+        "  systemctl kill -s KILL --kill-whom=main segno-vmd\n"
+        "  until new=$(pid) && test $new != 0 && test $new != $old; do\n"
+        "    sleep 0.1\n"
+        "  done\n"
+        "done",
+        timeout=120,
+    )
+    wait_for_service()
+    second = Client()
 
 with subtest("a stopped service leaves no VM"):
     second.start("boot", "one", restarted=True)

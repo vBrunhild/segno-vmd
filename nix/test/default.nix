@@ -49,8 +49,14 @@ pkgs.testers.runNixOSTest {
 
     users.users.segno.isNormalUser = true;
     users.users.other.isNormalUser = true;
+    # The configuration must refuse this user, because a VM can have the same ID.
+    users.users.vm-range = {
+      isSystemUser = true;
+      uid = 1879048192; # 0x70000000
+      group = "nogroup";
+    };
 
-    environment.systemPackages = [pkgs.curl pkgs.python3 pkgs.socat guest-run make-snapshot];
+    environment.systemPackages = [pkgs.curl pkgs.python3 pkgs.socat pkgs.strace guest-run make-snapshot];
 
     services.segno-vmd = {
       enable = true;
@@ -71,6 +77,17 @@ pkgs.testers.runNixOSTest {
               state = "/var/lib/fixtures/state";
               memory = "/var/lib/fixtures/memory";
             };
+          };
+        # Its copy takes long enough for the test to stop it.
+        large =
+          boot
+          // {
+            writeDisks = [
+              {
+                name = "data";
+                path = "/var/lib/fixtures/large";
+              }
+            ];
           };
         broken = boot // {kernel = pkgs.writeText "not-a-kernel" "This is not a kernel.\n";};
       };
