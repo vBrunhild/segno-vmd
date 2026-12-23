@@ -4,12 +4,22 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     crane.url = "github:ipetkov/crane";
+    rust-overlay = {
+      url = "github:oxalica/rust-overlay";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    kani-src = {
+      url = "git+https://github.com/model-checking/kani?ref=refs/tags/kani-0.69.0&submodules=1&shallow=1";
+      flake = false;
+    };
   };
 
   outputs = {
     self,
     nixpkgs,
     crane,
+    rust-overlay,
+    kani-src,
   }: let
     packageFor = pkgs:
       pkgs.callPackage ./nix/package.nix {craneLib = crane.mkLib pkgs;};
@@ -18,7 +28,11 @@
     pkgs = nixpkgs.legacyPackages.${system};
     craneLib = crane.mkLib pkgs;
     package = packageFor pkgs;
-    kani = pkgs.callPackage ./nix/kani.nix {};
+    kani = pkgs.callPackage ./nix/kani.nix {
+      crane = craneLib;
+      rust-bin = rust-overlay.lib.mkRustBin {} pkgs;
+      src = kani-src;
+    };
   in {
     packages.${system}.default = package;
 

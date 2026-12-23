@@ -1,53 +1,46 @@
-# Kani is not in nixpkgs. Its compiler works only with the Rust toolchain that built it.
 {
-  lib,
-  stdenv,
-  fetchurl,
-  autoPatchelfHook,
-  zlib,
+  linkFarm,
+  cbmc,
+  kissat,
+  crane,
+  rust-bin,
+  src,
 }: let
-  target = "x86_64-unknown-linux-gnu";
+  pin = (fromTOML (builtins.readFile "${src}/rust-toolchain.toml")).toolchain;
 
-  rustComponent = name: hash:
-    fetchurl {
-      url = "https://static.rust-lang.org/dist/2026-12-22/${name}-beta-${target}.tar.xz";
-      inherit hash;
-    };
+  toolchain = rust-bin.fromRustupToolchain (pin // {profile = "minimal";});
+  craneLib = crane.overrideToolchain toolchain;
+
+  rustSource = toolchain.passthru.availableComponents.rust-src;
 in
-  stdenv.mkDerivation {
+  craneLib.mkCargoDerivation {
+    inherit src;
     pname = "kani";
-    version = "0.69.0";
 
-    srcs = [
-      (fetchurl {
-        url = "https://github.com/model-checking/kani/releases/download/kani-0.69.0/kani-0.69.0-${target}.tar.gz";
-        hash = "sha256-HhCF6nhMFTAnvAFgs3/FMO++utMXURWPKoBjaE3iPjU=";
-      })
-      (rustComponent "rustc" "sha256-MuOJ0qrFCX/2rWOYzm/COuHGpTlX08tpjvcl35Cs5/g=")
-      (rustComponent "rust-std" "sha256-A0WYgaF52aww5d1RuAjMxINv/hcyZEH+2VkY6w8UHk4=")
-      (rustComponent "cargo" "sha256-jVSTH6fMiqjA/KzTE2CccR1GbbcuEwPIGE7VzSIW390=")
-      (rustComponent "rustc-dev" "sha256-b0zqLt7nMD0WJZ+gPMeQOCpNjd2ySSnuZSVRduEQTY0=")
-    ];
-    sourceRoot = ".";
+    cargoArtifacts = null;
+    doInstallCargoArtifacts = false;
 
-    nativeBuildInputs = [autoPatchelfHook];
-    buildInputs = [stdenv.cc.cc.lib zlib];
+    cargoVendorDir = craneLib.vendorMultipleCargoDeps {
+      cargoLockList = [
+        "${src}/Cargo.lock"
+        "${rustSource}/lib/rustlib/src/rust/library/Cargo.lock"
+      ];
+    };
 
-    # The driver expects the toolchain here.
-    installPhase = ''
-      mkdir -p $out/toolchain
-      cp -r kani-0.69.0/. $out
+    nativeBuildInputs = [cbmc kissat];
 
-      for component in *-beta-${target}/*/; do
-        cp -r $component/. $out/toolchain
-      done
-      rm $out/toolchain/manifest.in
+    RUSTUP_TOOLCHAIN = pin.channel;
+    RUSTUP_HOME = linkFarm "kani-rustup-home" {"toolchains/${pin.channel}" = toolchain;};
 
-      # The driver chooses its mode by its name.
-      ln -s kani-driver $out/bin/cargo-kani
-    '';
+    buildPhaseCargoCommand = "cargo run --package build-kani -- bundle";
 
-    preFixup = "addAutoPatchelfSearchPath $out/toolchain/lib";
+    installPhaseCommand =
+      # bash
+      ''
+        mkdir $out
+        tar --extract --file kani-*.tar.gz --strip-components 1 --directory $out
 
-    meta.sourceProvenance = [lib.sourceTypes.binaryNativeCode];
+        ln -s ${toolchain} $out/toolchain
+        ln -s kani-driver $out/bin/cargo-kani
+      '';
   }

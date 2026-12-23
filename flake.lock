@@ -15,6 +15,26 @@
         "type": "github"
       }
     },
+    "kani-src": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1797957276,
+        "narHash": "sha256-f3r9SnYiXb+4pHej8444Vq7qRmi7aAyHFyaNgr3pc+s=",
+        "ref": "refs/tags/kani-0.69.0",
+        "rev": "64ba3483a3c3383f5d6d1b2fc3360fc9b2799567",
+        "shallow": true,
+        "submodules": true,
+        "type": "git",
+        "url": "https://github.com/model-checking/kani"
+      },
+      "original": {
+        "ref": "refs/tags/kani-0.69.0",
+        "shallow": true,
+        "submodules": true,
+        "type": "git",
+        "url": "https://github.com/model-checking/kani"
+      }
+    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1797493581,
@@ -34,7 +54,29 @@
     "root": {
       "inputs": {
         "crane": "crane",
-        "nixpkgs": "nixpkgs"
+        "kani-src": "kani-src",
+        "nixpkgs": "nixpkgs",
+        "rust-overlay": "rust-overlay"
+      }
+    },
+    "rust-overlay": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798014919,
+        "narHash": "sha256-4m/NAlL71jUFV8QtEXgkGdoc/516M5gFCFRbtz29cYs=",
+        "owner": "oxalica",
+        "repo": "rust-overlay",
+        "rev": "cbb147b0c1ba528cf4cf888be59d4b236ed0c59f",
+        "type": "github"
+      },
+      "original": {
+        "owner": "oxalica",
+        "repo": "rust-overlay",
+        "type": "github"
       }
     }
   },
