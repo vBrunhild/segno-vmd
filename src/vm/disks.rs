@@ -10,11 +10,12 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 
 use rustix::process::{Pid, PidfdFlags, pidfd_open};
 
-use crate::config::WriteDisk;
 use crate::host::{PathError, ignore_missing};
+use crate::images::spec::Disk;
 use crate::log::Event;
 use crate::names::{DiskName, VmId};
 use crate::registry::{DeletionClaim, Reservation};
+use crate::trusted_file::VmReadableFile;
 use crate::wait::{CopyEvent, exit_or_close};
 
 /// A VM ID cannot start with `.`, so the names of unfinished directories never collide with a VM.
@@ -66,7 +67,7 @@ impl VmDisks {
 pub fn prepare(
     store: &DiskStore,
     reservation: &mut Reservation,
-    templates: &[WriteDisk],
+    templates: &[Disk<VmReadableFile>],
     client: BorrowedFd<'_>,
 ) -> Result<VmDisks, PrepareError> {
     let directory = store.disks_of(reservation.vm());
@@ -86,7 +87,10 @@ pub fn prepare(
     Ok(VmDisks { directory, kind })
 }
 
-fn require_all_disks(directory: &Path, templates: &[WriteDisk]) -> Result<(), PrepareError> {
+fn require_all_disks(
+    directory: &Path,
+    templates: &[Disk<VmReadableFile>],
+) -> Result<(), PrepareError> {
     let missing = templates
         .iter()
         .find(|disk| !directory.join(&disk.name).is_file());
@@ -101,7 +105,7 @@ fn require_all_disks(directory: &Path, templates: &[WriteDisk]) -> Result<(), Pr
 fn copy_templates(
     store: &DiskStore,
     vm: &VmId,
-    templates: &[WriteDisk],
+    templates: &[Disk<VmReadableFile>],
     client: BorrowedFd<'_>,
 ) -> Result<(), PrepareError> {
     let unfinished = store.unfinished_copy_of(vm);
@@ -125,7 +129,7 @@ fn copy_templates(
 
 fn copy_all(
     directory: &Path,
-    templates: &[WriteDisk],
+    templates: &[Disk<VmReadableFile>],
     client: BorrowedFd<'_>,
 ) -> Result<(), PrepareError> {
     DirBuilder::new()
@@ -135,7 +139,7 @@ fn copy_all(
 
     for disk in templates {
         let target = directory.join(&disk.name);
-        copy_sparse(disk.template.path(), &target, client)?;
+        copy_sparse(disk.file.path(), &target, client)?;
 
         // Root still owns the file here. Later, a change of the mode needs CAP_FOWNER.
         fs::set_permissions(&target, Permissions::from_mode(0o600))
@@ -348,10 +352,10 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::config::trusted_file::examples::root_owned_file;
     use crate::names::examples::{disk_name, vm_id};
     use crate::registry::Registry;
     use crate::registry::examples::registry;
+    use crate::trusted_file::examples::vm_readable_file;
 
     const DISK_SIZE: usize = 4 * 1024 * 1024;
 
@@ -359,7 +363,7 @@ mod tests {
         state: PathBuf,
         store: DiskStore,
         registry: Arc<Registry>,
-        templates: Vec<WriteDisk>,
+        templates: Vec<Disk<VmReadableFile>>,
         client: UnixStream,
         peer: Option<UnixStream>,
     }
@@ -382,9 +386,9 @@ mod tests {
             Self {
                 store: DiskStore::new(state.join("vms")),
                 registry: registry(1),
-                templates: vec![WriteDisk {
+                templates: vec![Disk {
                     name: disk_name("data"),
-                    template: root_owned_file(template),
+                    file: vm_readable_file(template),
                 }],
                 state,
                 client,

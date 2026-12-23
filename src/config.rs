@@ -1,18 +1,18 @@
-pub mod trusted_file;
-
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::fs;
 use std::io;
-use std::num::{NonZeroU16, NonZeroU32};
+use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 
+use crate::images::spec::{
+    CpuCount, Disk, DiskNameUsedTwice, Image, ImageDisks, ImageSpec, MemoryMib,
+};
 use crate::names::{DiskName, ImageName};
+use crate::trusted_file::{FirecrackerBinary, RootOwnedFile, UntrustedFile, VmReadableFile};
 use crate::users::{ClientUserId, RefusedUser};
-
-use self::trusted_file::{FirecrackerBinary, RootOwnedFile, UntrustedFile, VmReadableFile};
 
 #[derive(Debug)]
 pub struct Config {
@@ -21,88 +21,6 @@ pub struct Config {
     pub jailer: RootOwnedFile,
     pub firecracker: FirecrackerBinary,
     pub images: BTreeMap<ImageName, Image>,
-}
-
-#[derive(Debug)]
-pub struct Image {
-    pub kernel: VmReadableFile,
-    pub initrd: VmReadableFile,
-    pub kernel_args: String,
-    pub disks: ImageDisks,
-    pub memory: MemoryMib,
-    pub cpus: CpuCount,
-}
-
-/// No two disks of an image have the same name, because they share one directory in the jail.
-#[derive(Debug)]
-pub struct ImageDisks {
-    read_only: Vec<ReadOnlyDisk>,
-    writable: Vec<WriteDisk>,
-}
-
-impl ImageDisks {
-    pub fn read_only(&self) -> &[ReadOnlyDisk] {
-        &self.read_only
-    }
-
-    pub fn writable(&self) -> &[WriteDisk] {
-        &self.writable
-    }
-}
-
-#[derive(Debug)]
-pub struct ReadOnlyDisk {
-    pub name: DiskName,
-    pub file: VmReadableFile,
-}
-
-/// Root copies the template for each VM, so VM users do not need to read it.
-#[derive(Debug)]
-pub struct WriteDisk {
-    pub name: DiskName,
-    pub template: RootOwnedFile,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Deserialize, Serialize)]
-#[cfg_attr(kani, derive(kani::Arbitrary))]
-pub struct MemoryMib(NonZeroU32);
-
-impl MemoryMib {
-    pub const fn get(self) -> u32 {
-        self.0.get()
-    }
-}
-
-/// Firecracker allows 1 to 32 CPUs.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Deserialize, Serialize)]
-#[serde(try_from = "u8")]
-pub struct CpuCount(u8);
-
-impl CpuCount {
-    pub const fn get(self) -> u8 {
-        self.0
-    }
-}
-
-impl TryFrom<u8> for CpuCount {
-    type Error = InvalidCpuCount;
-
-    fn try_from(count: u8) -> Result<Self, Self::Error> {
-        if (1..=32).contains(&count) {
-            Ok(Self(count))
-        } else {
-            Err(InvalidCpuCount)
-        }
-    }
-}
-
-#[derive(PartialEq, Eq, Debug)]
-pub struct InvalidCpuCount;
-
-impl fmt::Display for InvalidCpuCount {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("cpus is not in 1..=32")
-    }
 }
 
 pub fn load(file: &Path, passwd: &Path) -> Result<Config, ConfigError> {
@@ -156,7 +74,7 @@ impl RawConfig {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RawImage {
     kernel: PathBuf,
-    initrd: PathBuf,
+    initrd: Option<PathBuf>,
     kernel_args: String,
     read_only_disks: Vec<RawDisk>,
     write_disks: Vec<RawDisk>,
@@ -166,45 +84,26 @@ struct RawImage {
 
 impl RawImage {
     fn resolve(self, name: &ImageName) -> Result<Image, ConfigError> {
-        let disks = resolve_disks(name, self.read_only_disks, self.write_disks)?;
+        let disks = ImageDisks::new(
+            self.read_only_disks.into_iter().map(Disk::from).collect(),
+            self.write_disks.into_iter().map(Disk::from).collect(),
+        )
+        .map_err(|error| ConfigError::Disks {
+            image: name.clone(),
+            error,
+        })?;
 
-        Ok(Image {
-            kernel: VmReadableFile::resolve(&self.kernel)?,
-            initrd: VmReadableFile::resolve(&self.initrd)?,
+        let spec = ImageSpec {
+            kernel: self.kernel,
+            initrd: self.initrd,
             kernel_args: self.kernel_args,
-            disks,
             memory: self.memory_mib,
             cpus: self.cpus,
-        })
+            disks,
+        };
+
+        Ok(spec.try_map(|path| VmReadableFile::resolve(&path))?)
     }
-}
-
-fn resolve_disks(
-    image: &ImageName,
-    read_only: Vec<RawDisk>,
-    writable: Vec<RawDisk>,
-) -> Result<ImageDisks, ConfigError> {
-    let mut names = BTreeSet::new();
-
-    for disk in read_only.iter().chain(&writable) {
-        if !names.insert(&disk.name) {
-            return Err(ConfigError::DiskNameUsedTwice {
-                image: image.clone(),
-                disk: disk.name.clone(),
-            });
-        }
-    }
-
-    Ok(ImageDisks {
-        read_only: read_only
-            .into_iter()
-            .map(RawDisk::resolve_read_only)
-            .collect::<Result<_, _>>()?,
-        writable: writable
-            .into_iter()
-            .map(RawDisk::resolve_writable)
-            .collect::<Result<_, _>>()?,
-    })
 }
 
 #[derive(Deserialize)]
@@ -214,28 +113,30 @@ struct RawDisk {
     path: PathBuf,
 }
 
-impl RawDisk {
-    fn resolve_read_only(self) -> Result<ReadOnlyDisk, UntrustedFile> {
-        Ok(ReadOnlyDisk {
-            name: self.name,
-            file: VmReadableFile::resolve(&self.path)?,
-        })
-    }
-
-    fn resolve_writable(self) -> Result<WriteDisk, UntrustedFile> {
-        Ok(WriteDisk {
-            name: self.name,
-            template: RootOwnedFile::resolve(&self.path)?,
-        })
+impl From<RawDisk> for Disk<PathBuf> {
+    fn from(disk: RawDisk) -> Self {
+        Self {
+            name: disk.name,
+            file: disk.path,
+        }
     }
 }
 
 #[derive(Debug)]
 pub enum ConfigError {
-    Read { path: PathBuf, error: io::Error },
+    Read {
+        path: PathBuf,
+        error: io::Error,
+    },
     Syntax(serde_json::Error),
-    User { name: String, reason: RefusedUser },
-    DiskNameUsedTwice { image: ImageName, disk: DiskName },
+    User {
+        name: String,
+        reason: RefusedUser,
+    },
+    Disks {
+        image: ImageName,
+        error: DiskNameUsedTwice,
+    },
     File(UntrustedFile),
 }
 
@@ -260,24 +161,9 @@ impl fmt::Display for ConfigError {
             Self::Read { path, error } => write!(formatter, "{}: {error}", path.display()),
             Self::Syntax(error) => error.fmt(formatter),
             Self::User { name, reason } => write!(formatter, "{reason}: {name}"),
-            Self::DiskNameUsedTwice { image, disk } => {
-                write!(formatter, "image {image}: disk name used twice: {disk}")
-            }
+            Self::Disks { image, error } => write!(formatter, "image {image}: {error}"),
             Self::File(file) => file.fmt(formatter),
         }
-    }
-}
-
-#[cfg(test)]
-pub mod examples {
-    use super::{CpuCount, MemoryMib, NonZeroU32};
-
-    pub fn memory(mib: u32) -> MemoryMib {
-        MemoryMib(NonZeroU32::new(mib).unwrap())
-    }
-
-    pub fn cpus(count: u8) -> CpuCount {
-        CpuCount::try_from(count).unwrap()
     }
 }
 
@@ -286,7 +172,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
-    use crate::names::examples::{disk_name, image_name};
+    use crate::names::examples::image_name;
 
     fn sample() -> Value {
         json!({
@@ -373,18 +259,6 @@ mod tests {
         );
         assert!(refusal(|value| value["maxVms"] = json!(0)).contains("nonzero"));
         assert!(refusal(|value| value["maxVms"] = json!(65536)).contains("65536"));
-    }
-
-    #[test]
-    fn a_disk_name_is_unique_in_an_image() {
-        let disk = || RawDisk {
-            name: disk_name("base"),
-            path: "/a/base".into(),
-        };
-
-        let error = resolve_disks(&image_name("agent"), vec![disk()], vec![disk()]).unwrap_err();
-
-        assert_eq!(error.to_string(), "image agent: disk name used twice: base");
     }
 
     #[test]

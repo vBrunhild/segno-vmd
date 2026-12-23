@@ -3,10 +3,12 @@
 mod config;
 mod connection;
 mod host;
+mod images;
 mod log;
 mod names;
 mod protocol;
 mod registry;
+mod trusted_file;
 mod users;
 mod vm;
 mod wait;

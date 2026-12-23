@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use rustix::io::Errno;
 use rustix::mount::{MountFlags, UnmountFlags, mount, mount_bind, mount_remount, unmount};
 
-use crate::config::Image;
 use crate::host::{HostPaths, PathError, ignore_missing};
+use crate::images::spec::Image;
 use crate::names::VmId;
 use crate::users::{ClientUserId, Slot, VmUserId};
 
@@ -42,7 +42,9 @@ impl Jail {
         self.mount_root()?;
 
         bind_read_only(image.kernel.path(), &self.on_host(KERNEL))?;
-        bind_read_only(image.initrd.path(), &self.on_host(INITRD))?;
+        if let Some(initrd) = &image.initrd {
+            bind_read_only(initrd.path(), &self.on_host(INITRD))?;
+        }
         for disk in image.disks.read_only() {
             bind_read_only(disk.file.path(), &self.on_host(DISKS).join(&disk.name))?;
         }

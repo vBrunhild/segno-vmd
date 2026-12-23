@@ -5,17 +5,18 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use crate::config::{CpuCount, MemoryMib};
+use crate::images::spec::{CpuCount, MemoryMib};
 use crate::names::DiskName;
 use crate::wait::Vigil;
 
 use self::http::HttpConnection;
-use super::jail::{DISKS, INITRD, KERNEL, VSOCK_SOCKET};
+use super::jail::{DISKS, KERNEL, VSOCK_SOCKET};
 
 pub use self::http::ApiError;
 
 pub enum ApiRequest<'a> {
     SetBootSource {
+        initrd: Option<&'a str>,
         kernel_args: &'a str,
     },
     AddDrive {
@@ -51,9 +52,12 @@ impl ApiRequest<'_> {
 
     fn body(&self) -> Value {
         match self {
-            Self::SetBootSource { kernel_args } => json!({
+            Self::SetBootSource {
+                initrd,
+                kernel_args,
+            } => json!({
                 "kernel_image_path": KERNEL,
-                "initrd_path": INITRD,
+                "initrd_path": initrd,
                 "boot_args": kernel_args,
             }),
             Self::AddDrive { name, access } => json!({
@@ -126,7 +130,7 @@ impl fmt::Display for FailedRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::examples::{cpus, memory};
+    use crate::images::spec::examples::{cpus, memory};
     use crate::names::examples::disk_name;
 
     fn assert_request(request: &ApiRequest<'_>, endpoint: &str, body: &Value) {
@@ -136,17 +140,20 @@ mod tests {
 
     #[test]
     fn the_requests_of_a_boot() {
-        assert_request(
-            &ApiRequest::SetBootSource {
-                kernel_args: "console=ttyS0",
-            },
-            "PUT /boot-source",
-            &json!({
-                "kernel_image_path": "/kernel",
-                "initrd_path": "/initrd",
-                "boot_args": "console=ttyS0",
-            }),
-        );
+        for initrd in [Some("/initrd"), None] {
+            assert_request(
+                &ApiRequest::SetBootSource {
+                    initrd,
+                    kernel_args: "console=ttyS0",
+                },
+                "PUT /boot-source",
+                &json!({
+                    "kernel_image_path": "/kernel",
+                    "initrd_path": initrd,
+                    "boot_args": "console=ttyS0",
+                }),
+            );
+        }
         for (access, is_read_only) in [
             (DriveAccess::ReadOnly, true),
             (DriveAccess::ReadWrite, false),

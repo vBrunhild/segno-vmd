@@ -5,12 +5,13 @@ use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use crate::config::Image;
+use crate::images::spec::Image;
 use crate::users::ClientUserId;
 use crate::wait::Vigil;
 
 use super::disks::StartKind;
 use super::firecracker::{ApiRequest, DriveAccess, FailedRequest, FirecrackerApi};
+use super::jail::INITRD;
 use super::{StartError, VmGuard, VmHost};
 
 pub struct StartPlan<'a> {
@@ -82,6 +83,7 @@ fn send_configuration(
     image: &Image,
 ) -> Result<(), FailedRequest> {
     let boot_source = ApiRequest::SetBootSource {
+        initrd: image.initrd.as_ref().map(|_| INITRD),
         kernel_args: &image.kernel_args,
     };
     api.send(vigil, &boot_source)?;

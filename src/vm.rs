@@ -10,8 +10,9 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
-use crate::config::{Config, Image};
+use crate::config::Config;
 use crate::host::{CgroupParent, HostPaths, PathError};
+use crate::images::spec::Image;
 use crate::log::Event;
 use crate::registry::Reservation;
 

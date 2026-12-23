@@ -9,9 +9,9 @@ use std::time::{Duration, Instant};
 
 use rustix::process::{Pid, PidfdFlags, pidfd_open};
 
-use crate::config::trusted_file::{FirecrackerBinary, RootOwnedFile};
-use crate::config::{CpuCount, MemoryMib};
 use crate::host::{CgroupParent, HostPaths, PathError, ignore_missing};
+use crate::images::spec::{CpuCount, MemoryMib};
+use crate::trusted_file::{FirecrackerBinary, RootOwnedFile};
 use crate::users::Slot;
 
 use super::console::{self, ConsoleTail};
@@ -178,9 +178,9 @@ impl Cgroup {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::examples::{cpus, memory};
-    use crate::config::trusted_file::examples::{firecracker_binary, root_owned_file};
     use crate::host::examples::cgroup_parent;
+    use crate::images::spec::examples::{cpus, memory};
+    use crate::trusted_file::examples::{firecracker_binary, root_owned_file};
 
     #[test]
     fn the_jailer_arguments_set_the_user_and_the_limits() {

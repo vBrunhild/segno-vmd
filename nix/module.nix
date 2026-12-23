@@ -23,7 +23,10 @@
   image = types.submodule {
     options = {
       kernel = mkOption {type = types.path;};
-      initrd = mkOption {type = types.path;};
+      initrd = mkOption {
+        type = types.nullOr types.path;
+        default = null;
+      };
       kernelArgs = mkOption {type = types.str;};
       readOnlyDisks = disks;
       writeDisks = disks;

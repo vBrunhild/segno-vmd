@@ -228,7 +228,11 @@ impl fmt::Display for UntrustedFile {
 /// Tests cannot create files that belong to root.
 #[cfg(test)]
 pub mod examples {
-    use super::{FirecrackerBinary, PathBuf, RootOwnedFile};
+    use super::{FirecrackerBinary, PathBuf, RootOwnedFile, VmReadableFile};
+
+    pub fn vm_readable_file(path: impl Into<PathBuf>) -> VmReadableFile {
+        VmReadableFile(root_owned_file(path))
+    }
 
     pub fn root_owned_file(path: impl Into<PathBuf>) -> RootOwnedFile {
         RootOwnedFile(path.into())
