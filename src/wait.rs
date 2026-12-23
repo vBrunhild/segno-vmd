@@ -272,7 +272,7 @@ mod tests {
     fn a_closed_client_is_an_input() {
         let running = Process::sleep("10");
         let (client, peer) = UnixStream::pair().unwrap();
-        drop(peer);
+        peer.shutdown(Shutdown::Write).unwrap();
 
         assert_eq!(
             input_or_exit(client.as_fd(), running.pidfd.as_fd()).unwrap(),
@@ -290,7 +290,7 @@ mod tests {
             CopyEvent::Exited
         );
 
-        drop(peer);
+        peer.shutdown(Shutdown::Write).unwrap();
         assert_eq!(
             exit_or_close(exited.pidfd.as_fd(), client.as_fd()).unwrap(),
             CopyEvent::ClientClosed

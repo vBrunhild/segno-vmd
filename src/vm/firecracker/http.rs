@@ -155,6 +155,7 @@ fn parse_response(buffer: &[u8]) -> io::Result<ParsedResponse> {
 
 #[cfg(test)]
 mod tests {
+    use std::net::Shutdown;
     use std::thread;
     use std::time::Instant;
 
@@ -236,7 +237,7 @@ mod tests {
         let (stream, _peer) = UnixStream::pair().unwrap();
         let (child, _child_peer) = UnixStream::pair().unwrap();
         let (client, client_peer) = UnixStream::pair().unwrap();
-        drop(client_peer);
+        client_peer.shutdown(Shutdown::Write).unwrap();
         let vigil = Vigil {
             process: child.as_fd(),
             client: client.as_fd(),

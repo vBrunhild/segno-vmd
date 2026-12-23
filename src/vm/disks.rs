@@ -393,6 +393,7 @@ impl fmt::Display for ImageRecordError {
 
 #[cfg(test)]
 mod tests {
+    use std::net::Shutdown;
     use std::os::unix::fs::MetadataExt;
     use std::os::unix::net::UnixStream;
     use std::sync::Arc;
@@ -411,7 +412,7 @@ mod tests {
         store: DiskStore,
         registry: Arc<Registry>,
         client: UnixStream,
-        peer: Option<UnixStream>,
+        peer: UnixStream,
     }
 
     impl Fixture {
@@ -434,7 +435,7 @@ mod tests {
                 registry: registry(1),
                 state,
                 client,
-                peer: Some(peer),
+                peer,
             }
         }
 
@@ -573,8 +574,8 @@ mod tests {
 
     #[test]
     fn a_closed_client_leaves_no_directory() {
-        let mut fixture = Fixture::new("closed");
-        fixture.peer = None;
+        let fixture = Fixture::new("closed");
+        fixture.peer.shutdown(Shutdown::Write).unwrap();
 
         let error = fixture.prepare(&mut fixture.reserve()).unwrap_err();
 
