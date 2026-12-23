@@ -12,6 +12,10 @@
       url = "git+https://github.com/model-checking/kani?ref=refs/tags/kani-0.69.0&submodules=1&shallow=1";
       flake = false;
     };
+    kissat-src = {
+      url = "github:arminbiere/kissat/rel-4.0.1";
+      flake = false;
+    };
   };
 
   outputs = {
@@ -20,6 +24,7 @@
     crane,
     rust-overlay,
     kani-src,
+    kissat-src,
   }: let
     packageFor = pkgs:
       pkgs.callPackage ./nix/package.nix {craneLib = crane.mkLib pkgs;};
@@ -28,7 +33,12 @@
     pkgs = nixpkgs.legacyPackages.${system};
     craneLib = crane.mkLib pkgs;
     package = packageFor pkgs;
+    kissat = pkgs.kissat.overrideAttrs {
+      version = "4.0.1";
+      src = kissat-src;
+    };
     kani = pkgs.callPackage ./nix/kani.nix {
+      inherit kissat;
       crane = craneLib;
       rust-bin = rust-overlay.lib.mkRustBin {} pkgs;
       src = kani-src;

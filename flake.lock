@@ -35,6 +35,23 @@
         "url": "https://github.com/model-checking/kani"
       }
     },
+    "kissat-src": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1726136721,
+        "narHash": "sha256-+y9TlSEgnMTtRT9F6OBSle9OqGfljChcHOFJ5lgwjyk=",
+        "owner": "arminbiere",
+        "repo": "kissat",
+        "rev": "43f02cf3e992cb44653b35e5cb26f93281552ae0",
+        "type": "github"
+      },
+      "original": {
+        "owner": "arminbiere",
+        "ref": "rel-4.0.1",
+        "repo": "kissat",
+        "type": "github"
+      }
+    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1797493581,
@@ -55,6 +72,7 @@
       "inputs": {
         "crane": "crane",
         "kani-src": "kani-src",
+        "kissat-src": "kissat-src",
         "nixpkgs": "nixpkgs",
         "rust-overlay": "rust-overlay"
       }
