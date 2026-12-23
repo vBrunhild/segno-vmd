@@ -76,9 +76,12 @@ in {
   config = lib.mkIf cfg.enable {
     systemd.services.segno-vmd = {
       wantedBy = ["multi-user.target"];
+      # Without a limit, because a stopped service cannot start any VM.
+      startLimitIntervalSec = 0;
       serviceConfig = {
         ExecStart = "${cfg.package}/bin/segno-vmd ${configFile}";
         Restart = "always";
+        RestartSec = 1;
         Delegate = true;
         DelegateSubgroup = "supervisor";
         # The default would stop all VMs when one runs out of memory.
