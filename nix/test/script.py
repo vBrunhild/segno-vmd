@@ -99,6 +99,16 @@ class Client:
         }
         assert answer == expected, answer
 
+    def start_after_kill(self, image: str, vm: str) -> dict:
+        # The ID is free only after the removal of the disks, which no other check sees.
+        for _ in range(100):
+            answer = self.send({"request": "start", "image": image, "vm": vm})
+            if answer.get("error") != {"type": "vm_already_running"}:
+                break
+            time.sleep(0.1)
+        assert answer["ok"] is True, answer
+        return answer
+
     def stop(self) -> None:
         answer = self.send({"request": "stop"})
         assert answer == {"ok": True}, answer
@@ -475,7 +485,8 @@ with subtest("a killed client leaves no VM"):
     second.stop()
     first.kill()
     wait_until_clean()
-    second.start("boot", "one", restarted=True)
+    answer = second.start_after_kill("boot", "one")
+    assert answer["restarted"] is True, answer
     second.stop()
     assert_clean()
 
@@ -488,7 +499,8 @@ with subtest("a client that is killed during a start leaves no VM"):
     client.kill()
     wait_until_clean(10)
     set_freeze(False)
-    second.start("boot", "half", restarted=False)
+    answer = second.start_after_kill("boot", "half")
+    assert answer["restarted"] is False, answer
     second.stop()
 
 with subtest("a start that fails"):
@@ -622,8 +634,7 @@ with subtest("a kill at each short stage of a start"):
         wait_until_clean(60)
         machine.succeed("systemctl stop trace")
         second = Client()
-        answer = second.send({"request": "start", "image": "boot", "vm": vm})
-        assert answer["ok"] is True, answer
+        answer = second.start_after_kill("boot", vm)
         # Firecracker may have accepted the request, so the guest may have run.
         assert stage == "run" or answer["restarted"] is False, answer
         second.stop()
