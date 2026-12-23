@@ -1,7 +1,7 @@
 //! Only root can reach the store. A stored image never changes.
 
 use std::fmt;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
@@ -110,6 +110,18 @@ impl UseLock {
             .map_err(|error| PathError::new(&path, error))?;
 
         Ok(Self { _file: file })
+    }
+
+    /// `None` while another process or thread holds the lock.
+    fn try_exclusive(images: &Path) -> Result<Option<Self>, PathError> {
+        let path = images.join(".use.lock");
+        let file = open_lock(&path)?;
+
+        match file.try_lock() {
+            Ok(()) => Ok(Some(Self { _file: file })),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(error)) => Err(PathError::new(&path, error)),
+        }
     }
 }
 
@@ -220,6 +232,41 @@ impl StoreChange<'_> {
         create_directory(&staged.files.disks(), 0o700)?;
 
         Ok(staged)
+    }
+
+    /// `None` while a VM starts.
+    pub fn exclude_starts(&self) -> Result<Option<StartsExcluded<'_>>, PathError> {
+        let lock = UseLock::try_exclusive(&self.store.directory)?;
+
+        Ok(lock.map(|lock| StartsExcluded {
+            store: self.store,
+            lock,
+        }))
+    }
+}
+
+/// No VM can start until this ends.
+pub struct StartsExcluded<'a> {
+    store: &'a ImageStore,
+    lock: UseLock,
+}
+
+impl StartsExcluded<'_> {
+    pub fn is_stored(&self, id: &ImageId) -> Result<bool, PathError> {
+        self.store.files_of(id).exist()
+    }
+
+    /// The rename comes before the removal, so an image is never stored in part.
+    pub fn remove(self, id: &ImageId) -> Result<(), PathError> {
+        let image = self.store.files_of(id).directory;
+        let trash = self.store.directory.join(".trash");
+
+        fs::rename(&image, &trash).map_err(|error| PathError::new(&image, error))?;
+        flush(&self.store.directory)?;
+
+        // The removal of a large image must not delay a start.
+        drop(self.lock);
+        remove_tree(&trash)
     }
 }
 

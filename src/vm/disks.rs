@@ -111,6 +111,38 @@ fn read_image_record(directory: &Path) -> Result<ImageId, ImageRecordError> {
     ImageId::try_from(text).map_err(|error| ImageRecordError::Invalid { path, error })
 }
 
+pub struct ImageRecord {
+    pub vm: String,
+    pub image: Result<ImageId, ImageRecordError>,
+}
+
+pub fn image_records(store: &DiskStore) -> Result<Vec<ImageRecord>, PathError> {
+    let failed = |error| PathError::new(&store.vms, error);
+    let mut records = Vec::new();
+
+    for entry in fs::read_dir(&store.vms).map_err(failed)? {
+        let entry = entry.map_err(failed)?;
+        let vm = entry.file_name().to_string_lossy().into_owned();
+        if vm.starts_with('.') {
+            continue;
+        }
+
+        let directory = entry.path();
+        let image = read_image_record(&directory);
+
+        // A delete takes no lock, so the directory can disappear before the read.
+        let is_deleted = image.is_err()
+            && !directory
+                .try_exists()
+                .map_err(|error| PathError::new(&directory, error))?;
+        if !is_deleted {
+            records.push(ImageRecord { vm, image });
+        }
+    }
+
+    Ok(records)
+}
+
 fn write_image_record(directory: &Path, image: &ImageId) -> Result<(), PathError> {
     let path = directory.join(IMAGE_RECORD);
     fs::write(&path, image.to_string()).map_err(|error| PathError::new(&path, error))?;

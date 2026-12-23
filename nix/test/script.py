@@ -175,6 +175,12 @@ def import_image(directory: str) -> str:
     return image
 
 
+def refused_removal(image: str) -> str:
+    output = machine.fail(f"segno-vmd remove {image} 2>&1")
+    machine.succeed(f"test -e {stored(image)}/manifest.json")
+    return output.strip()
+
+
 def import_variant(change) -> str:
     directory = "/var/lib/variant"
     machine.succeed(f"cp -rL --no-preserve=mode {BOOT_SOURCE} {directory}")
@@ -581,6 +587,20 @@ with subtest("a VM that exits by itself"):
     second.stop()
     assert_clean()
 
+with subtest("an image is removed only when no VM needs it"):
+    spare = import_variant(with_spec(memoryMib=255))
+    in_use = "segno-vmd: disks of these VMs need the image: spare"
+    second.start(spare, "spare", restarted=False)
+    assert refused_removal(spare) == in_use
+    second.stop()
+    assert refused_removal(spare) == in_use
+    second.delete("spare")
+
+    machine.succeed(f"segno-vmd remove {spare}", f"test ! -e {stored(spare)}")
+    second.refused({"request": "start", "image": spare, "vm": "spare"}, "unknown_image")
+    output = machine.fail(f"segno-vmd remove {spare} 2>&1").strip()
+    assert output == "segno-vmd: the image is not in the store", output
+
 with subtest("a killed service leaves no VM"):
     second.start(BOOT, "one", restarted=True)
     third.start(BOOT, "two", restarted=True)
@@ -624,6 +644,8 @@ with subtest("a kill during the disk copy"):
 
     client = Client()
     stop_the_copy(client)
+    # The disks have no record yet, so only the lock protects the image.
+    assert refused_removal(LARGE) == "segno-vmd: a VM is starting, try again"
     client.kill()
     assert_no_copy()
 

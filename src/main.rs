@@ -8,6 +8,7 @@ mod log;
 mod names;
 mod protocol;
 mod registry;
+mod remove;
 mod service;
 mod tool;
 mod trusted_file;
@@ -23,12 +24,15 @@ use std::process::ExitCode;
 use rustix::process::geteuid;
 
 use crate::host::{HostPaths, PathError};
-use crate::images::{ImageStore, ImportError};
+use crate::images::{ImageId, ImageStore, ImportError, InvalidDigest};
 use crate::log::Event;
+use crate::remove::RemoveError;
+use crate::vm::disks::DiskStore;
 
 const USAGE: &str = "usage:
   segno-vmd serve <config.json>
-  segno-vmd import <directory>";
+  segno-vmd import <directory>
+  segno-vmd remove <image-id>";
 
 fn main() -> ExitCode {
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
@@ -82,6 +86,9 @@ impl Command {
             "import" => Some(Self::Admin(AdminCommand::Import {
                 directory: argument.into(),
             })),
+            "remove" => Some(Self::Admin(AdminCommand::Remove {
+                image: argument.to_string_lossy().into_owned(),
+            })),
             _ => None,
         }
     }
@@ -89,6 +96,7 @@ impl Command {
 
 enum AdminCommand {
     Import { directory: PathBuf },
+    Remove { image: String },
 }
 
 impl AdminCommand {
@@ -105,6 +113,10 @@ impl AdminCommand {
                 let id = images::import(&images, &directory)?;
                 println!("{id}");
             }
+            Self::Remove { image } => {
+                let id = ImageId::try_from(image).map_err(AdminError::ImageId)?;
+                remove::remove(&images, &DiskStore::new(paths.disks()), &id)?;
+            }
         }
 
         Ok(())
@@ -115,6 +127,8 @@ enum AdminError {
     NotRoot,
     Path(PathError),
     Import(ImportError),
+    ImageId(InvalidDigest),
+    Remove(RemoveError),
 }
 
 impl From<PathError> for AdminError {
@@ -129,12 +143,20 @@ impl From<ImportError> for AdminError {
     }
 }
 
+impl From<RemoveError> for AdminError {
+    fn from(error: RemoveError) -> Self {
+        Self::Remove(error)
+    }
+}
+
 impl fmt::Display for AdminError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotRoot => formatter.write_str("only root can run this command"),
             Self::Path(error) => error.fmt(formatter),
             Self::Import(error) => error.fmt(formatter),
+            Self::ImageId(error) => write!(formatter, "image ID: {error}"),
+            Self::Remove(error) => error.fmt(formatter),
         }
     }
 }
