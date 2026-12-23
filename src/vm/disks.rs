@@ -1,20 +1,21 @@
 //! `<state>/vms/<vm>/` is the only record that a VM was started.
 
 use std::fmt;
-use std::fs::{self, DirBuilder, File, Permissions};
+use std::fs::{self, DirBuilder, Permissions};
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Child, Command, Stdio};
 
 use rustix::process::{Pid, PidfdFlags, pidfd_open};
 
-use crate::host::{PathError, ignore_missing};
+use crate::host::{PathError, flush, ignore_missing, remove_tree, remove_unfinished};
 use crate::images::spec::Disk;
 use crate::log::Event;
 use crate::names::{DiskName, VmId};
 use crate::registry::{DeletionClaim, Reservation};
+use crate::tool::{self, ToolError};
 use crate::trusted_file::VmReadableFile;
 use crate::wait::{CopyEvent, exit_or_close};
 
@@ -189,7 +190,7 @@ fn copy_sparse(template: &Path, target: &Path, client: BorrowedFd<'_>) -> Result
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|error| copy_error(CopyFailure::Run(error)))?;
+        .map_err(|error| copy_error(ToolError::Run(error)))?;
 
     match wait_for_copy(&child, client) {
         Ok(CopyEvent::Exited) => {}
@@ -199,20 +200,15 @@ fn copy_sparse(template: &Path, target: &Path, client: BorrowedFd<'_>) -> Result
         }
         Err(error) => {
             stop_copy(&mut child, template);
-            return Err(copy_error(CopyFailure::Run(error)));
+            return Err(copy_error(ToolError::Run(error)));
         }
     }
 
     let output = child
         .wait_with_output()
-        .map_err(|error| copy_error(CopyFailure::Run(error)))?;
+        .map_err(|error| copy_error(ToolError::Run(error)))?;
 
-    if !output.status.success() {
-        return Err(copy_error(CopyFailure::Exit {
-            status: output.status,
-            message: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-        }));
-    }
+    tool::successful_output(output).map_err(copy_error)?;
 
     Ok(())
 }
@@ -269,35 +265,7 @@ fn discard(store: &DiskStore, vm: &VmId) -> Result<(), PathError> {
 }
 
 pub fn remove_leftovers(store: &DiskStore) -> Result<(), PathError> {
-    let failed = |error| PathError::new(&store.vms, error);
-
-    let entries = match fs::read_dir(&store.vms) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(failed(error)),
-    };
-
-    for entry in entries {
-        let entry = entry.map_err(failed)?;
-        let name = entry.file_name();
-        let name = name.as_encoded_bytes();
-
-        if name.starts_with(b".new-") || name.starts_with(b".trash-") {
-            remove_tree(&entry.path())?;
-        }
-    }
-
-    Ok(())
-}
-
-fn remove_tree(directory: &Path) -> Result<(), PathError> {
-    ignore_missing(fs::remove_dir_all(directory)).map_err(|error| PathError::new(directory, error))
-}
-
-fn flush(path: &Path) -> Result<(), PathError> {
-    File::open(path)
-        .and_then(|file| file.sync_all())
-        .map_err(|error| PathError::new(path, error))
+    remove_unfinished(&store.vms)
 }
 
 #[derive(Debug)]
@@ -306,15 +274,9 @@ pub enum PrepareError {
     ClientClosed,
     Copy {
         template: PathBuf,
-        reason: CopyFailure,
+        reason: ToolError,
     },
     Path(PathError),
-}
-
-#[derive(Debug)]
-pub enum CopyFailure {
-    Run(io::Error),
-    Exit { status: ExitStatus, message: String },
 }
 
 impl From<PathError> for PrepareError {
@@ -332,15 +294,6 @@ impl fmt::Display for PrepareError {
                 write!(formatter, "cp {}: {reason}", template.display())
             }
             Self::Path(error) => error.fmt(formatter),
-        }
-    }
-}
-
-impl fmt::Display for CopyFailure {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Run(error) => error.fmt(formatter),
-            Self::Exit { status, message } => write!(formatter, "{status}: {message}"),
         }
     }
 }
@@ -551,7 +504,5 @@ mod tests {
 
         remove_leftovers(&fixture.store).unwrap();
         assert_eq!(fixture.entries(), ["c"]);
-
-        remove_leftovers(&DiskStore::new(fixture.state.join("nothing"))).unwrap();
     }
 }

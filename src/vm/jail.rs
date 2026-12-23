@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use rustix::io::Errno;
 use rustix::mount::{MountFlags, UnmountFlags, mount, mount_bind, mount_remount, unmount};
 
-use crate::host::{HostPaths, PathError, ignore_missing};
+use crate::host::{HostPaths, PathError, create_directory, ignore_missing};
 use crate::images::spec::Image;
 use crate::names::VmId;
 use crate::users::{ClientUserId, Slot, VmUserId};
@@ -152,14 +152,6 @@ impl Jail {
         // A join with an absolute path would leave the jail.
         self.root().join(path_in_jail.trim_start_matches('/'))
     }
-}
-
-fn create_directory(path: &Path, mode: u32) -> Result<(), PathError> {
-    fs::create_dir(path).map_err(|error| PathError::new(path, error))?;
-
-    // Not at the creation, because the umask changes that mode.
-    fs::set_permissions(path, Permissions::from_mode(mode))
-        .map_err(|error| PathError::new(path, error))
 }
 
 fn bind_file(source: &Path, target: &Path) -> Result<(), PathError> {

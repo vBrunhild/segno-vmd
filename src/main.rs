@@ -1,4 +1,4 @@
-//! This service runs as root and takes requests from a normal user.
+//! The service and its commands run as root. The service takes requests from a normal user.
 
 mod config;
 mod connection;
@@ -8,135 +8,133 @@ mod log;
 mod names;
 mod protocol;
 mod registry;
+mod service;
+mod tool;
 mod trusted_file;
 mod users;
 mod vm;
 mod wait;
 
+use std::ffi::OsString;
 use std::fmt;
-use std::fs;
-use std::io;
-use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::Arc;
-use std::thread;
-use std::time::Duration;
 
-use crate::config::ConfigError;
-use crate::connection::Environment;
-use crate::host::{CgroupError, CgroupParent, HostPaths, PathError};
+use rustix::process::geteuid;
+
+use crate::host::{HostPaths, PathError};
+use crate::images::{ImageStore, ImportError};
 use crate::log::Event;
-use crate::registry::Registry;
-use crate::vm::VmHost;
-use crate::vm::disks::{self, DiskStore};
 
-/// Without free file descriptors, each accept fails at once and the loop would use a full CPU.
-/// Without free threads, the delay slows a client that reconnects.
-const ACCEPT_RETRY: Duration = Duration::from_secs(1);
-const START_LIMIT: Duration = Duration::from_secs(60);
+const USAGE: &str = "usage:
+  segno-vmd serve <config.json>
+  segno-vmd import <directory>";
 
 fn main() -> ExitCode {
-    match run() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            Event::ServiceNotStarted {
-                reason: error.to_string(),
-            }
-            .write();
-            ExitCode::FAILURE
-        }
-    }
-}
-
-fn run() -> Result<(), ServiceError> {
-    let mut arguments = std::env::args_os().skip(1);
-    let (Some(config_file), None) = (arguments.next(), arguments.next()) else {
-        return Err(ServiceError::Usage);
+    let arguments: Vec<_> = std::env::args_os().skip(1).collect();
+    let Some(command) = Command::parse(&arguments) else {
+        eprintln!("{USAGE}");
+        return ExitCode::from(2);
     };
-
-    // Nothing on the host changes before the configuration is valid.
-    let config = config::load(Path::new(&config_file), Path::new("/etc/passwd"))?;
-
-    let cgroup_file = Path::new("/proc/self/cgroup");
-    let own_cgroup =
-        fs::read_to_string(cgroup_file).map_err(|error| PathError::new(cgroup_file, error))?;
-    let cgroup_parent = CgroupParent::parse(&own_cgroup)?;
 
     let paths = HostPaths {
         run: "/run/segno-vmd".into(),
         state: "/var/lib/segno-vmd".into(),
         cgroups: "/sys/fs/cgroup".into(),
     };
-    let disks = DiskStore::new(paths.disks());
 
-    disks::remove_leftovers(&disks)?;
-    let listener = host::listen(&paths, config.client)?;
-
-    let environment = Arc::new(Environment {
-        registry: Arc::new(Registry::new(config.max_vms)),
-        host: VmHost {
-            config,
-            paths,
-            cgroup_parent,
-            disks,
-            start_limit: START_LIMIT,
-        },
-    });
-
-    for stream in listener.incoming() {
-        if let Err(error) = stream.and_then(|stream| spawn_connection(&environment, stream)) {
-            Event::AcceptFailed {
-                reason: error.to_string(),
+    match command {
+        Command::Serve { config_file } => match service::serve(&config_file, paths) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                Event::ServiceNotStarted {
+                    reason: error.to_string(),
+                }
+                .write();
+                ExitCode::FAILURE
             }
-            .write();
-            thread::sleep(ACCEPT_RETRY);
+        },
+        Command::Admin(command) => match command.run(&paths) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("segno-vmd: {error}");
+                ExitCode::FAILURE
+            }
+        },
+    }
+}
+
+enum Command {
+    Serve { config_file: PathBuf },
+    Admin(AdminCommand),
+}
+
+impl Command {
+    fn parse(arguments: &[OsString]) -> Option<Self> {
+        let [name, argument] = arguments else {
+            return None;
+        };
+
+        match name.to_str()? {
+            "serve" => Some(Self::Serve {
+                config_file: argument.into(),
+            }),
+            "import" => Some(Self::Admin(AdminCommand::Import {
+                directory: argument.into(),
+            })),
+            _ => None,
         }
     }
-
-    Ok(())
 }
 
-fn spawn_connection(environment: &Arc<Environment>, stream: UnixStream) -> io::Result<()> {
-    let environment = Arc::clone(environment);
-
-    thread::Builder::new().spawn(move || connection::serve(&environment, &stream))?;
-
-    Ok(())
+enum AdminCommand {
+    Import { directory: PathBuf },
 }
 
-enum ServiceError {
-    Usage,
-    Config(ConfigError),
-    Path(PathError),
-    Cgroup(CgroupError),
-}
+impl AdminCommand {
+    fn run(self, paths: &HostPaths) -> Result<(), AdminError> {
+        if !geteuid().is_root() {
+            return Err(AdminError::NotRoot);
+        }
 
-impl From<ConfigError> for ServiceError {
-    fn from(error: ConfigError) -> Self {
-        Self::Config(error)
+        host::create_state_directories(paths)?;
+        let images = ImageStore::new(paths.images());
+
+        match self {
+            Self::Import { directory } => {
+                let id = images::import(&images, &directory)?;
+                println!("{id}");
+            }
+        }
+
+        Ok(())
     }
 }
 
-impl From<PathError> for ServiceError {
+enum AdminError {
+    NotRoot,
+    Path(PathError),
+    Import(ImportError),
+}
+
+impl From<PathError> for AdminError {
     fn from(error: PathError) -> Self {
         Self::Path(error)
     }
 }
 
-impl From<CgroupError> for ServiceError {
-    fn from(error: CgroupError) -> Self {
-        Self::Cgroup(error)
+impl From<ImportError> for AdminError {
+    fn from(error: ImportError) -> Self {
+        Self::Import(error)
     }
 }
 
-impl fmt::Display for ServiceError {
+impl fmt::Display for AdminError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Usage => formatter.write_str("usage: segno-vmd <config.json>"),
-            Self::Config(error) => error.fmt(formatter),
+            Self::NotRoot => formatter.write_str("only root can run this command"),
             Self::Path(error) => error.fmt(formatter),
-            Self::Cgroup(error) => error.fmt(formatter),
+            Self::Import(error) => error.fmt(formatter),
         }
     }
 }

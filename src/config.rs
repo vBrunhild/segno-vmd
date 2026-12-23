@@ -102,7 +102,7 @@ impl RawImage {
             disks,
         };
 
-        Ok(spec.try_map(|path| VmReadableFile::resolve(&path))?)
+        Ok(spec.try_map(|_part, path| VmReadableFile::resolve(&path))?)
     }
 }
 

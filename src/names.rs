@@ -52,7 +52,7 @@ impl TryFrom<String> for HyphenatedName {
 }
 
 /// Firecracker drive IDs allow no `-`.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Deserialize)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Deserialize, Serialize)]
 #[serde(try_from = "String")]
 pub struct DiskName(String);
 

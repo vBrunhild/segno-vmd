@@ -161,7 +161,7 @@ def wait_for_a_vm_process() -> None:
 
 machine.wait_for_unit("multi-user.target")
 exec_start = machine.succeed("systemctl show -p ExecStart --value segno-vmd")
-found = re.search(r"argv\[\]=(\S+) (\S+)", exec_start)
+found = re.search(r"argv\[\]=(\S+) serve (\S+)", exec_start)
 assert found, exec_start
 binary, config_file = found.groups()
 config = json.loads(machine.succeed(f"cat {config_file}"))
@@ -181,7 +181,7 @@ with subtest("invalid configuration is refused"):
         change(bad)
         text = shlex.quote(json.dumps(bad))
         machine.succeed(f"echo {text} > {BAD}/config.json")
-        status, output = machine.execute(f"timeout 10 {binary} {BAD}/config.json 2>&1")
+        status, output = machine.execute(f"timeout 10 {binary} serve {BAD}/config.json 2>&1")
         assert status not in (0, 124), (status, output)
         assert message in output, (message, output)
 

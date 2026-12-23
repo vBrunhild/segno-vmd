@@ -67,12 +67,14 @@ in {
   };
 
   config = lib.mkIf cfg.enable {
+    environment.systemPackages = [cfg.package];
+
     systemd.services.segno-vmd = {
       wantedBy = ["multi-user.target"];
       # Without a limit, because a stopped service cannot start any VM.
       startLimitIntervalSec = 0;
       serviceConfig = {
-        ExecStart = "${cfg.package}/bin/segno-vmd ${configFile}";
+        ExecStart = "${cfg.package}/bin/segno-vmd serve ${configFile}";
         Restart = "always";
         RestartSec = 1;
         Delegate = true;

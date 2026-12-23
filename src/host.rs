@@ -1,5 +1,5 @@
 use std::fmt;
-use std::fs::{self, Permissions};
+use std::fs::{self, File, Permissions};
 use std::io;
 use std::os::unix::fs::{PermissionsExt, chown};
 use std::os::unix::net::UnixListener;
@@ -29,6 +29,19 @@ impl HostPaths {
     pub fn disks(&self) -> PathBuf {
         self.state.join("vms")
     }
+
+    pub fn images(&self) -> PathBuf {
+        self.state.join("images")
+    }
+}
+
+/// Also for the commands, because they can run before the first start of the service.
+pub fn create_state_directories(paths: &HostPaths) -> Result<(), PathError> {
+    for directory in [paths.state.clone(), paths.disks(), paths.images()] {
+        ensure_directory(&directory, 0o700)?;
+    }
+
+    Ok(())
 }
 
 pub fn listen(paths: &HostPaths, client: ClientUserId) -> Result<UnixListener, PathError> {
@@ -55,12 +68,9 @@ fn create_directories(paths: &HostPaths) -> Result<(), PathError> {
         (paths.vsocks(), 0o755),
         (paths.jails(), 0o755),
         (paths.jails().join("firecracker"), 0o755),
-        (paths.disks(), 0o700),
     ];
     for (directory, mode) in directories {
-        fs::create_dir_all(&directory).map_err(|error| PathError::new(&directory, error))?;
-        fs::set_permissions(&directory, Permissions::from_mode(mode))
-            .map_err(|error| PathError::new(&directory, error))?;
+        ensure_directory(&directory, mode)?;
     }
 
     Ok(())
@@ -138,6 +148,51 @@ impl fmt::Display for PathError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "{}: {}", self.path.display(), self.error)
     }
+}
+
+fn ensure_directory(path: &Path, mode: u32) -> Result<(), PathError> {
+    fs::create_dir_all(path).map_err(|error| PathError::new(path, error))?;
+
+    set_mode(path, mode)
+}
+
+pub fn create_directory(path: &Path, mode: u32) -> Result<(), PathError> {
+    fs::create_dir(path).map_err(|error| PathError::new(path, error))?;
+
+    // Not at the creation, because the umask changes that mode.
+    set_mode(path, mode)
+}
+
+fn set_mode(path: &Path, mode: u32) -> Result<(), PathError> {
+    fs::set_permissions(path, Permissions::from_mode(mode))
+        .map_err(|error| PathError::new(path, error))
+}
+
+/// A directory gets its final name only when it is complete. These names are never final.
+pub fn remove_unfinished(directory: &Path) -> Result<(), PathError> {
+    let failed = |error| PathError::new(directory, error);
+
+    for entry in fs::read_dir(directory).map_err(failed)? {
+        let entry = entry.map_err(failed)?;
+        let name = entry.file_name();
+        let name = name.as_encoded_bytes();
+
+        if name.starts_with(b".new-") || name.starts_with(b".trash") {
+            remove_tree(&entry.path())?;
+        }
+    }
+
+    Ok(())
+}
+
+pub fn remove_tree(directory: &Path) -> Result<(), PathError> {
+    ignore_missing(fs::remove_dir_all(directory)).map_err(|error| PathError::new(directory, error))
+}
+
+pub fn flush(path: &Path) -> Result<(), PathError> {
+    File::open(path)
+        .and_then(|file| file.sync_all())
+        .map_err(|error| PathError::new(path, error))
 }
 
 pub fn ignore_missing(result: io::Result<()>) -> io::Result<()> {
