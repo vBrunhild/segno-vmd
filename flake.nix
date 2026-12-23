@@ -10,6 +10,7 @@
     system = "x86_64-linux";
     pkgs = nixpkgs.legacyPackages.${system};
     package = pkgs.callPackage ./nix/package.nix {};
+    kani = pkgs.callPackage ./nix/kani.nix {};
   in {
     packages.${system}.default = package;
 
@@ -19,6 +20,7 @@
         cargo
         cargo-tarpaulin
         clippy
+        kani
         rust-analyzer
         rustc
         rustfmt
@@ -44,6 +46,14 @@
         pname = "segno-vmd-format";
         nativeBuildInputs = old.nativeBuildInputs ++ [pkgs.rustfmt];
         buildPhase = "cargo fmt --check";
+        installPhase = "touch $out";
+        doCheck = false;
+      });
+
+      kani = package.overrideAttrs (old: {
+        pname = "segno-vmd-kani";
+        nativeBuildInputs = old.nativeBuildInputs ++ [kani];
+        buildPhase = "cargo kani";
         installPhase = "touch $out";
         doCheck = false;
       });

@@ -71,6 +71,7 @@ pub struct Snapshot {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Deserialize, Serialize)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
 pub struct MemoryMib(NonZeroU32);
 
 impl MemoryMib {

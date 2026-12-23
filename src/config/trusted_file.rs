@@ -75,6 +75,7 @@ fn resolve_with_facts(path: &Path) -> Result<(RootOwnedFile, FileFacts), Untrust
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
 enum FileKind {
     Regular,
     Directory,
@@ -82,6 +83,7 @@ enum FileKind {
 }
 
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
 struct FileFacts {
     owner: u32,
     mode: u32,
@@ -323,5 +325,41 @@ mod tests {
         let error = RootOwnedFile::resolve(Path::new("/nonexistent/kernel")).unwrap_err();
 
         assert!(error.to_string().starts_with("/nonexistent/kernel: "));
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn only_root_can_change_an_accepted_file() {
+        let facts: FileFacts = kani::any();
+
+        if judge_file(facts).is_ok() {
+            assert_eq!(facts.kind, FileKind::Regular);
+            assert_eq!(facts.owner, 0);
+            assert_eq!(facts.mode & 0o022, 0);
+        }
+    }
+
+    #[kani::proof]
+    fn only_root_can_replace_files_in_an_accepted_parent() {
+        let facts: FileFacts = kani::any();
+
+        if judge_parent(facts).is_ok() {
+            assert_eq!(facts.kind, FileKind::Directory);
+            assert_eq!(facts.owner, 0);
+            assert!(facts.mode & 0o022 == 0 || facts.mode & 0o1000 != 0);
+        }
+    }
+
+    #[kani::proof]
+    fn others_can_read_an_accepted_vm_file() {
+        let facts: FileFacts = kani::any();
+
+        if judge_vm_access(facts).is_ok() {
+            assert_ne!(facts.mode & 0o004, 0);
+        }
     }
 }

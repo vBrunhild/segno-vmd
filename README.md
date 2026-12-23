@@ -174,8 +174,9 @@ After a restore, open vsock connections are reset. Listeners in the guest stay.
 ```
 nix develop
 cargo test
+cargo kani
 nix flake check
 ```
 
-`nix flake check` runs the lints, the unit tests and a NixOS test with real nested VMs.
+`nix flake check` runs the lints, the unit tests, the Kani proofs and a NixOS test with real nested VMs.
 Nix sees only files that Git tracks.

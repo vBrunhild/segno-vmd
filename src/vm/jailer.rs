@@ -224,3 +224,23 @@ mod tests {
         assert_eq!(settings.arguments(), expected);
     }
 }
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// Kani also refuses an overflow in `Limits::new`.
+    #[kani::proof]
+    fn limits_are_never_zero_and_leave_room_for_the_guest() {
+        let memory: MemoryMib = kani::any();
+        let Ok(cpus) = CpuCount::try_from(kani::any::<u8>()) else {
+            return;
+        };
+
+        let limits = Limits::new(memory, cpus);
+
+        assert!(limits.memory_bytes / 1024 / 1024 > u64::from(memory.get()));
+        assert_ne!(limits.cpu_quota, 0);
+        assert!(limits.processes > u32::from(cpus.get()));
+    }
+}

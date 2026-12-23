@@ -66,6 +66,7 @@ impl fmt::Display for RefusedUser {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize)]
+#[cfg_attr(kani, derive(kani::Arbitrary))]
 pub struct Slot(u16);
 
 impl Slot {
@@ -128,5 +129,38 @@ mod tests {
         assert_eq!(Slot::new(0).user_id().as_raw(), 0x7000_0000);
         assert_eq!(Slot::new(1).user_id().as_raw(), 0x7000_0001);
         assert_eq!(Slot::new(u16::MAX).user_id().as_raw(), 0x7000_FFFF);
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn different_slots_have_different_user_ids() {
+        let first: Slot = kani::any();
+        let second: Slot = kani::any();
+        kani::assume(first != second);
+
+        assert_ne!(first.user_id(), second.user_id());
+    }
+
+    #[kani::proof]
+    fn a_vm_user_is_in_the_vm_range_and_not_root() {
+        let slot: Slot = kani::any();
+        let id = slot.user_id().as_raw();
+
+        assert_ne!(id, 0);
+        assert!((FIRST_VM_USER_ID..=LAST_VM_USER_ID).contains(&id));
+    }
+
+    #[kani::proof]
+    fn an_accepted_client_is_not_root_and_not_a_vm_user() {
+        let slot: Slot = kani::any();
+
+        if let Ok(client) = ClientUserId::new(kani::any()) {
+            assert_ne!(client.as_raw(), 0);
+            assert_ne!(client.as_raw(), slot.user_id().as_raw());
+        }
     }
 }
