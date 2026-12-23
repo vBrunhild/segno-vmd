@@ -1,4 +1,5 @@
-# The jailer needs the static Firecracker of the same version. The one in nixpkgs is dynamic.
+# The official prebuilt release. The nixpkgs build does not work here: it needs libraries
+# that are not in the jail, and Firecracker has default seccomp filters only for musl builds.
 {
   stdenvNoCC,
   fetchurl,

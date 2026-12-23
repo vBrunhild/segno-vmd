@@ -76,6 +76,7 @@ Rules:
 ## Known facts about Firecracker 1.18.0
 
 - `jailer` supports only the static Firecracker binary of the same version. The one in nixpkgs is dynamic. Use the release: `https://github.com/firecracker-microvm/firecracker/releases/download/v1.18.0/firecracker-v1.18.0-x86_64.tgz`, hash `sha256-GsjuyGbdXuoU7+z2Mj4isj7qJAVFRTOKWzS8W8pmI80=`, with `release-v1.18.0-x86_64/{firecracker,jailer}-v1.18.0-x86_64`.
+- Firecracker has default seccomp filters only for `musl` release builds. Other builds, such as the glibc build in nixpkgs, get an empty filter without an error (`src/firecracker/build.rs`).
 - `jailer` trusts its inputs. No path that it uses may be writable by another user.
 - `jailer` does not clean up. It copies the binary into the jail and creates the devices there.
 - From its source, not tested: `jailer` bind mounts the jail recursively, so files that are bind mounted into it before the start should stay visible.
