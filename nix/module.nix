@@ -52,8 +52,7 @@ in {
 
     package = mkOption {
       type = types.package;
-      default = pkgs.callPackage ./package.nix {};
-      defaultText = lib.literalExpression "pkgs.callPackage ./package.nix {}";
+      description = "The segno-vmd package. The module of the flake sets a default.";
     };
 
     user = mkOption {
