@@ -1,6 +1,6 @@
 # Coding guidelines
 
-These rules apply to `src/`. `nix flake check` enforces lints and tests. Run `cargo fmt` yourself. This document covers what a reviewer still has to look for. A violation is a review finding.
+These rules apply to `src/`. `nix flake check` enforces formatting, lints and tests. This document covers what a reviewer still has to look for. A violation is a review finding.
 
 `segno-vmd` runs as root and takes requests from a normal user. If two rules conflict, choose the one that makes a mistake harder to write.
 

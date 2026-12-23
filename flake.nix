@@ -40,6 +40,14 @@
         doCheck = false;
       });
 
+      format = package.overrideAttrs (old: {
+        pname = "segno-vmd-format";
+        nativeBuildInputs = old.nativeBuildInputs ++ [pkgs.rustfmt];
+        buildPhase = "cargo fmt --check";
+        installPhase = "touch $out";
+        doCheck = false;
+      });
+
       vm = import ./nix/test {
         inherit pkgs;
         module = self.nixosModules.default;
