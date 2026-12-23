@@ -9,34 +9,8 @@
   cfg = config.services.segno-vmd;
   firecracker = pkgs.callPackage ./firecracker.nix {};
 
-  # A list, because the order of the disks is the order in the guest.
-  disks = mkOption {
-    type = types.listOf (types.submodule {
-      options = {
-        name = mkOption {type = types.str;};
-        path = mkOption {type = types.path;};
-      };
-    });
-    default = [];
-  };
-
-  image = types.submodule {
-    options = {
-      kernel = mkOption {type = types.path;};
-      initrd = mkOption {
-        type = types.nullOr types.path;
-        default = null;
-      };
-      kernelArgs = mkOption {type = types.str;};
-      readOnlyDisks = disks;
-      writeDisks = disks;
-      memoryMib = mkOption {type = types.ints.positive;};
-      cpus = mkOption {type = types.ints.between 1 32;};
-    };
-  };
-
   configFile = pkgs.writeText "segno-vmd.json" (builtins.toJSON {
-    inherit (cfg) user maxVms images;
+    inherit (cfg) user maxVms maxMemoryMib maxCpus;
     jailer = "${firecracker}/bin/jailer";
     firecracker = "${firecracker}/bin/firecracker";
   });
@@ -59,10 +33,14 @@ in {
       description = "How many VMs may run at the same time.";
     };
 
-    images = mkOption {
-      type = types.attrsOf image;
-      default = {};
-      description = "The images that `start` can name.";
+    maxMemoryMib = mkOption {
+      type = types.ints.positive;
+      description = "The largest memory of one VM. An image that needs more does not start.";
+    };
+
+    maxCpus = mkOption {
+      type = types.ints.between 1 32;
+      description = "The largest CPU count of one VM. An image that needs more does not start.";
     };
   };
 

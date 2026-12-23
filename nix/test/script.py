@@ -7,6 +7,8 @@ SOCKET = "/run/segno-vmd/vmd.sock"
 VSOCK = "/run/segno-vmd/vsock"
 STATE = "/var/lib/segno-vmd/vms"
 CGROUP = "/sys/fs/cgroup/system.slice/segno-vmd.service"
+IMAGES = "/var/lib/segno-vmd/images"
+BOOT_SOURCE = "/etc/boot-image"
 BAD = "/var/lib/bad-config"
 
 # The mounts are only visible to the service.
@@ -166,13 +168,50 @@ assert found, exec_start
 binary, config_file = found.groups()
 config = json.loads(machine.succeed(f"cat {config_file}"))
 
-# The file system ignores what follows it. Random data, because `cp` skips zeros.
-data_disk = config["images"]["boot"]["writeDisks"][0]["path"]
-machine.succeed(
-    "mkdir -p /var/lib/fixtures",
-    f"cat {data_disk} > /var/lib/fixtures/large",
-    "head -c 400M /dev/urandom >> /var/lib/fixtures/large",
-)
+
+def import_image(directory: str) -> str:
+    image = machine.succeed(f"segno-vmd import {directory}").strip()
+    assert re.fullmatch("sha256:[0-9a-f]{64}", image), image
+    return image
+
+
+def import_variant(change) -> str:
+    directory = "/var/lib/variant"
+    machine.succeed(f"cp -rL --no-preserve=mode {BOOT_SOURCE} {directory}")
+    change(directory)
+    image = import_image(directory)
+    machine.succeed(f"rm -r {directory}")
+    return image
+
+
+def with_spec(**fields):
+    def change(directory: str) -> None:
+        spec = json.loads(machine.succeed(f"cat {directory}/image.json"))
+        text = shlex.quote(json.dumps(spec | fields))
+        machine.succeed(f"echo {text} > {directory}/image.json")
+
+    return change
+
+
+def add_random_data(directory: str) -> None:
+    # The file system ignores what follows it. Random data, because `cp` skips zeros.
+    machine.succeed(f"head -c 400M /dev/urandom >> {directory}/data.ext4")
+
+
+def replace_kernel(directory: str) -> None:
+    machine.succeed(f"echo 'This is not a kernel.' > {directory}/vmlinux")
+
+
+def stored(image: str) -> str:
+    return f"{IMAGES}/{image.removeprefix('sha256:')}"
+
+
+BOOT = import_image(BOOT_SOURCE)
+# Its copy takes long enough for the test to stop it.
+LARGE = import_variant(add_random_data)
+BROKEN = import_variant(replace_kernel)
+TOO_MUCH_MEMORY = import_variant(with_spec(memoryMib=257))
+TOO_MANY_CPUS = import_variant(with_spec(cpus=2))
 
 with subtest("invalid configuration is refused"):
 
@@ -185,14 +224,6 @@ with subtest("invalid configuration is refused"):
         assert status not in (0, 124), (status, output)
         assert message in output, (message, output)
 
-    def replaced(keys: list, path: str):
-        def change(bad: dict) -> None:
-            for key in keys[:-1]:
-                bad = bad[key]
-            bad[keys[-1]] = path
-
-        return change
-
     machine.succeed(f"mkdir -m 0755 {BAD}")
 
     # The test shell is not in the cgroup of the service: `load` accepted the file.
@@ -203,57 +234,37 @@ with subtest("invalid configuration is refused"):
     refused_config(
         lambda bad: bad.update(user="vm-range"), "in the range of the VMs: vm-range"
     )
-    refused_config(
-        replaced(["images", "boot", "writeDisks", 0, "name"], "a-b"),
-        "invalid disk name: a-b",
-    )
+    refused_config(lambda bad: bad.pop("maxMemoryMib"), "missing field")
+    refused_config(lambda bad: bad.update(maxCpus=33), "cpus is not in 1..=32")
 
-    paths = [
-        ["jailer"],
-        ["firecracker"],
-        ["images", "boot", "kernel"],
-        ["images", "boot", "initrd"],
-        ["images", "boot", "readOnlyDisks", 0, "path"],
-        ["images", "boot", "writeDisks", 0, "path"],
-    ]
-    for number, keys in enumerate(paths):
-        source = config
-        for key in keys:
-            source = source[key]
-        name = source.rsplit("/", 1)[1]
-        copy = f"{BAD}/{number}/{name}"
-        machine.succeed(
-            f"mkdir -m 0755 {BAD}/{number}",
-            f"cp {source} {copy}",
-            f"chmod 0646 {copy}",
+    for key in ["jailer", "firecracker"]:
+        copy = f"{BAD}/{key}"
+        machine.succeed(f"cp {config[key]} {copy}", f"chmod 0757 {copy}")
+        refused_config(
+            lambda bad: bad.update({key: copy}), f"{copy}: writable by group or others"
         )
-        refused_config(replaced(keys, copy), f"{copy}: writable by group or others")
-        machine.succeed(f"rm -r {BAD}/{number}")
+        machine.succeed(f"rm {copy}")
 
     renamed = f"{BAD}/firecracker-1.18"
     machine.succeed(f"cp {config['firecracker']} {renamed}")
     refused_config(
-        replaced(["firecracker"], renamed), f"{renamed}: the file name is not firecracker"
+        lambda bad: bad.update(firecracker=renamed),
+        f"{renamed}: the file name is not firecracker",
     )
 
-    kernel = ["images", "boot", "kernel"]
     machine.succeed(
-        f"echo kernel > {BAD}/owned && chown segno {BAD}/owned",
-        f"echo kernel > {BAD}/private && chmod 0600 {BAD}/private",
+        f"echo jailer > {BAD}/owned && chown segno {BAD}/owned",
         f"mkdir -m 0755 {BAD}/directory {BAD}/good",
-        f"mkdir -m 0777 {BAD}/open && echo kernel > {BAD}/open/kernel",
-        f"ln -s {BAD}/open/kernel {BAD}/good/link",
+        f"mkdir -m 0777 {BAD}/open && echo jailer > {BAD}/open/jailer",
+        f"ln -s {BAD}/open/jailer {BAD}/good/link",
     )
-    refused_config(replaced(kernel, f"{BAD}/owned"), f"{BAD}/owned: not owned by root")
-    refused_config(
-        replaced(kernel, f"{BAD}/private"), f"{BAD}/private: not readable by others"
-    )
-    refused_config(
-        replaced(kernel, f"{BAD}/directory"), f"{BAD}/directory: not a regular file"
-    )
-    writable = f"{BAD}/open: writable by group or others"
-    refused_config(replaced(kernel, f"{BAD}/open/kernel"), writable)
-    refused_config(replaced(kernel, f"{BAD}/good/link"), writable)
+    for path, message in [
+        (f"{BAD}/owned", f"{BAD}/owned: not owned by root"),
+        (f"{BAD}/directory", f"{BAD}/directory: not a regular file"),
+        (f"{BAD}/open/jailer", f"{BAD}/open: writable by group or others"),
+        (f"{BAD}/good/link", f"{BAD}/open: writable by group or others"),
+    ]:
+        refused_config(lambda bad: bad.update(jailer=path), message)
 
 machine.succeed("systemctl start segno-vmd")
 wait_for_service()
@@ -272,14 +283,19 @@ with subtest("refused requests"):
     for line in [
         '{"request":"reboot"}',
         '{"request":"stop","force":true}',
-        '{"request":"start","image":"boot","vm":"a","user":0}',
-        '{"request":"start","image":"boot","vm":"/tmp/a"}',
+        {"request": "start", "image": BOOT, "vm": "a", "user": 0},
+        {"request": "start", "image": BOOT, "vm": "/tmp/a"},
+        {"request": "start", "image": "boot", "vm": "a"},
+        {"request": "start", "image": "sha256:../../vms", "vm": "a"},
         '{"request":"delete","vm":"../a"}',
         "not JSON",
         '["stop"]',
     ]:
         client.refused(line, "invalid_request")
-    client.refused({"request": "start", "image": "none", "vm": "a"}, "unknown_image")
+    unknown = f"sha256:{'0' * 64}"
+    client.refused({"request": "start", "image": unknown, "vm": "a"}, "unknown_image")
+    for image in [TOO_MUCH_MEMORY, TOO_MANY_CPUS]:
+        client.refused({"request": "start", "image": image, "vm": "a"}, "image_too_large")
 
     script = (
         "import socket\n"
@@ -300,7 +316,7 @@ with subtest("refused requests"):
 
 with subtest("the first start copies the disks"):
     first = Client()
-    first.start("boot", "kept", restarted=False)
+    first.start(BOOT, "kept", restarted=False)
     disks = guest("kept", "cat /mnt/name /sys/block/vda/ro /sys/block/vdb/ro")
     assert disks.split() == ["data", "1", "0"], disks
 
@@ -308,7 +324,16 @@ with subtest("stop keeps the disks and a later start boots from them"):
     guest("kept", "echo kept > /mnt/kept && sync")
     first.stop()
     assert_clean()
-    first.start("boot", "kept", restarted=True)
+    first.start(BOOT, "kept", restarted=True)
+    assert guest("kept", "cat /mnt/kept") == "kept"
+
+with subtest("the disks of a VM belong to one image"):
+    first.stop()
+    error = first.refused(
+        {"request": "start", "image": BROKEN, "vm": "kept"}, "image_mismatch"
+    )
+    assert error["image"] == BOOT, error
+    first.start(BOOT, "kept", restarted=True)
     assert guest("kept", "cat /mnt/kept") == "kept"
 
 with subtest("delete"):
@@ -318,21 +343,21 @@ with subtest("delete"):
     second.delete("kept")
     machine.succeed(f"test ! -e {STATE}/kept")
     second.delete("kept")
-    first.start("boot", "kept", restarted=False)
+    first.start(BOOT, "kept", restarted=False)
     assert guest("kept", "test -e /mnt/kept || echo gone") == "gone"
     first.stop()
     assert_clean()
 
 with subtest("one VM per connection and per ID, and a limit of VMs"):
-    first.start("boot", "one", restarted=False)
-    first.refused({"request": "start", "image": "boot", "vm": "two"}, "invalid_request")
+    first.start(BOOT, "one", restarted=False)
+    first.refused({"request": "start", "image": BOOT, "vm": "two"}, "invalid_request")
     second.refused(
-        {"request": "start", "image": "boot", "vm": "one"}, "vm_already_running"
+        {"request": "start", "image": BOOT, "vm": "one"}, "vm_already_running"
     )
-    second.start("boot", "two", restarted=False)
+    second.start(BOOT, "two", restarted=False)
     third = Client()
     third.refused(
-        {"request": "start", "image": "boot", "vm": "three"}, "vm_limit_reached"
+        {"request": "start", "image": BOOT, "vm": "three"}, "vm_limit_reached"
     )
 
 pids = {vm: vm_pid(vm) for vm in ["one", "two"]}
@@ -378,8 +403,7 @@ with subtest("a VM sees only its own files"):
         assert data == [user_ids[vm], user_ids[vm], "600"], data
 
 with subtest("shared files are not copied"):
-    source = config["images"]["boot"]["readOnlyDisks"][0]["path"]
-    wanted = machine.succeed(f"stat -L -c %d:%i {source}")
+    wanted = machine.succeed(f"stat -c %d:%i {stored(BOOT)}/disks/base")
     for pid in pids.values():
         used = machine.succeed(f"stat -L -c %d:%i /proc/{pid}/root/disks/base")
         assert used == wanted, (used, wanted)
@@ -479,13 +503,13 @@ with subtest("a stop does not follow a symlink in the vsock directory"):
     second.stop()
     machine.succeed(f"test ! -e {VSOCK}/two", f"test -e {canary}/file")
     machine.succeed(f"rm -r {canary}")
-    second.start("boot", "two", restarted=True)
+    second.start(BOOT, "two", restarted=True)
 
 with subtest("a killed client leaves no VM"):
     second.stop()
     first.kill()
     wait_until_clean()
-    answer = second.start_after_kill("boot", "one")
+    answer = second.start_after_kill(BOOT, "one")
     assert answer["restarted"] is True, answer
     second.stop()
     assert_clean()
@@ -493,25 +517,35 @@ with subtest("a killed client leaves no VM"):
 with subtest("a client that is killed during a start leaves no VM"):
     set_freeze(True)
     client = Client()
-    client.post({"request": "start", "image": "boot", "vm": "half"})
+    client.post({"request": "start", "image": BOOT, "vm": "half"})
     wait_for_a_vm_process()
     client.assert_unanswered()
     client.kill()
     wait_until_clean(10)
     set_freeze(False)
-    answer = second.start_after_kill("boot", "half")
+    answer = second.start_after_kill(BOOT, "half")
     assert answer["restarted"] is False, answer
     second.stop()
 
 with subtest("a start that fails"):
     error = second.refused(
-        {"request": "start", "image": "broken", "vm": "broken"}, "start_failed"
+        {"request": "start", "image": BROKEN, "vm": "broken"}, "start_failed"
     )
     # The text file is refused when the guest is started.
     assert error["reason"].startswith("PUT /actions: "), error
     assert error["console"], error
     assert_clean()
     machine.succeed(f"test ! -e {STATE}/broken")
+
+with subtest("a damaged image does not start"):
+    kernel = f"{stored(BROKEN)}/kernel"
+    machine.succeed(f"chmod 0400 {kernel}")
+    error = second.refused(
+        {"request": "start", "image": BROKEN, "vm": "damaged"}, "internal"
+    )
+    # The client does not see the path. The log has it.
+    assert error["reason"] == "damaged image: not readable by others", error
+    machine.succeed(f"chmod 0444 {kernel}", f"test ! -e {STATE}/damaged")
 
 with subtest("each log line is a JSON event"):
     lines = machine.succeed(
@@ -520,51 +554,54 @@ with subtest("each log line is a JSON event"):
     events = [json.loads(line) for line in lines]
     failed_vms = [event["vm"] for event in events if event["event"] == "start_failed"]
     assert "broken" in failed_vms, events
+    damages = [event for event in events if event["event"] == "image_damaged"]
+    assert [event["image"] for event in damages] == [BROKEN], events
+    assert damages[0]["reason"].startswith(f"{kernel}: "), events
 
 with subtest("a start that takes too long"):
     set_freeze(True)
     before = time.monotonic()
     error = second.refused(
-        {"request": "start", "image": "boot", "vm": "slow"}, "start_failed"
+        {"request": "start", "image": BOOT, "vm": "slow"}, "start_failed"
     )
     duration = time.monotonic() - before
     assert 55 <= duration <= 90, (duration, error)
     assert_clean()
     set_freeze(False)
     # The guest never ran, so this is a first start again.
-    second.start("boot", "slow", restarted=False)
+    second.start(BOOT, "slow", restarted=False)
     second.stop()
 
 with subtest("a VM that exits by itself"):
-    second.start("boot", "exits", restarted=False)
+    second.start(BOOT, "exits", restarted=False)
     guest("exits", "reboot -f")
     wait_until_clean()
     second.stop()
-    second.start("boot", "exits", restarted=True)
+    second.start(BOOT, "exits", restarted=True)
     second.stop()
     assert_clean()
 
 with subtest("a killed service leaves no VM"):
-    second.start("boot", "one", restarted=True)
-    third.start("boot", "two", restarted=True)
+    second.start(BOOT, "one", restarted=True)
+    third.start(BOOT, "two", restarted=True)
     kill_service()
     wait_until_clean()
     second, third = Client(), Client()
-    second.start("boot", "one", restarted=True)
-    third.start("boot", "two", restarted=True)
+    second.start(BOOT, "one", restarted=True)
+    third.start(BOOT, "two", restarted=True)
     second.stop()
     third.stop()
     assert_clean()
 
 with subtest("the service dies during the first start"):
     set_freeze(True)
-    second.post({"request": "start", "image": "boot", "vm": "interrupted"})
+    second.post({"request": "start", "image": BOOT, "vm": "interrupted"})
     wait_for_a_vm_process()
     second.assert_unanswered()
     kill_service()
     wait_until_clean()
     second = Client()
-    second.start("boot", "interrupted", restarted=True)
+    second.start(BOOT, "interrupted", restarted=True)
     second.stop()
     assert_clean()
 
@@ -575,7 +612,7 @@ with subtest("a kill during the disk copy"):
             "systemd-run --unit=stop-copy --collect /run/current-system/sw/bin/sh -c"
             " 'until /run/current-system/sw/bin/pkill -STOP -x cp; do :; done'"
         )
-        client.post({"request": "start", "image": "large", "vm": "large"})
+        client.post({"request": "start", "image": LARGE, "vm": "large"})
         machine.wait_until_fails("systemctl is-active stop-copy", timeout=60)
         machine.succeed(f"test -e {STATE}/.new-large", f"test ! -e {STATE}/large")
 
@@ -595,7 +632,7 @@ with subtest("a kill during the disk copy"):
     assert_no_copy()
 
     second = Client()
-    second.start("large", "large", restarted=False)
+    second.start(LARGE, "large", restarted=False)
     second.stop()
     second.delete("large")
     assert_clean()
@@ -613,7 +650,7 @@ with subtest("a kill at each short stage of a start"):
         machine.wait_until_succeeds(
             f"grep -q '^TracerPid:.*[1-9]' /proc/{main_pid()}/status", timeout=30
         )
-        client.post({"request": "start", "image": "boot", "vm": vm})
+        client.post({"request": "start", "image": BOOT, "vm": vm})
         machine.wait_until_succeeds(f"grep -q {shlex.quote(text)} {TRACE}", timeout=60)
         # `strace` adds the result only after the call, so the service still waits before it.
         machine.fail(f"grep {shlex.quote(text)} {TRACE} | grep -q ' = '")
@@ -634,7 +671,7 @@ with subtest("a kill at each short stage of a start"):
         wait_until_clean(60)
         machine.succeed("systemctl stop trace")
         second = Client()
-        answer = second.start_after_kill("boot", vm)
+        answer = second.start_after_kill(BOOT, vm)
         # Firecracker may have accepted the request, so the guest may have run.
         assert stage == "run" or answer["restarted"] is False, answer
         second.stop()
@@ -647,7 +684,7 @@ with subtest("a kill at each short stage of a start"):
         wait_until_clean(60)
         machine.succeed("systemctl stop trace || true")
         second = Client()
-        second.start("boot", vm, restarted=True)
+        second.start(BOOT, vm, restarted=True)
         second.stop()
         assert_clean()
 
@@ -667,7 +704,7 @@ with subtest("the service restarts after many quick kills"):
     second = Client()
 
 with subtest("a stopped service leaves no VM"):
-    second.start("boot", "one", restarted=True)
+    second.start(BOOT, "one", restarted=True)
     machine.succeed("systemctl stop segno-vmd")
     machine.fail("pgrep -x 'firecracker|jailer'")
     result = machine.succeed("systemctl show -p Result --value segno-vmd").strip()

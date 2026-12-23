@@ -3,5 +3,12 @@ mod import;
 pub mod spec;
 mod store;
 
+pub use self::id::{ImageId, InvalidDigest};
 pub use self::import::{ImportError, import};
-pub use self::store::ImageStore;
+pub use self::store::{ImageStore, LeasedImage, OpenImageError};
+
+#[cfg(test)]
+pub mod examples {
+    pub use super::id::examples::image_id;
+    pub use super::store::examples::leased_image;
+}

@@ -18,6 +18,14 @@ impl ImageId {
     }
 }
 
+impl TryFrom<String> for ImageId {
+    type Error = InvalidDigest;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        Digest::try_from(text).map(Self)
+    }
+}
+
 impl fmt::Display for ImageId {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(formatter)
@@ -76,6 +84,15 @@ pub struct InvalidDigest;
 impl fmt::Display for InvalidDigest {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "not {PREFIX} and 64 lowercase hex digits")
+    }
+}
+
+#[cfg(test)]
+pub mod examples {
+    use super::{Digest, ImageId};
+
+    pub fn image_id(digit: char) -> ImageId {
+        ImageId(Digest::from_hex(&digit.to_string().repeat(64)).unwrap())
     }
 }
 

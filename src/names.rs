@@ -3,38 +3,14 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Deserialize, Serialize)]
-pub struct VmId(HyphenatedName);
-
-impl fmt::Display for VmId {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.0.0)
-    }
-}
-
-impl AsRef<Path> for VmId {
-    fn as_ref(&self) -> &Path {
-        Path::new(&self.0.0)
-    }
-}
-
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Deserialize)]
-pub struct ImageName(HyphenatedName);
-
-impl fmt::Display for ImageName {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.0.0)
-    }
-}
-
-/// A VM ID becomes a path component, so it has no `/` and no `.`.
+/// It becomes a path component, so it has no `/` and no `.`.
 /// The limit keeps the vsock paths short enough for a Unix socket.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Deserialize, Serialize)]
 #[serde(try_from = "String")]
-struct HyphenatedName(String);
+pub struct VmId(String);
 
-impl TryFrom<String> for HyphenatedName {
-    type Error = InvalidName;
+impl TryFrom<String> for VmId {
+    type Error = InvalidVmId;
 
     fn try_from(name: String) -> Result<Self, Self::Error> {
         let allowed = name.len() <= 64
@@ -46,8 +22,20 @@ impl TryFrom<String> for HyphenatedName {
         if allowed {
             Ok(Self(name))
         } else {
-            Err(InvalidName(name))
+            Err(InvalidVmId(name))
         }
+    }
+}
+
+impl fmt::Display for VmId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+impl AsRef<Path> for VmId {
+    fn as_ref(&self) -> &Path {
+        Path::new(&self.0)
     }
 }
 
@@ -86,11 +74,11 @@ impl AsRef<Path> for DiskName {
 }
 
 #[derive(PartialEq, Eq, Debug)]
-pub struct InvalidName(String);
+pub struct InvalidVmId(String);
 
-impl fmt::Display for InvalidName {
+impl fmt::Display for InvalidVmId {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "invalid name: {}", self.0)
+        write!(formatter, "invalid VM ID: {}", self.0)
     }
 }
 
@@ -105,14 +93,10 @@ impl fmt::Display for InvalidDiskName {
 
 #[cfg(test)]
 pub mod examples {
-    use super::{DiskName, HyphenatedName, ImageName, VmId};
+    use super::{DiskName, VmId};
 
     pub fn vm_id(text: &str) -> VmId {
-        VmId(HyphenatedName::try_from(text.to_owned()).unwrap())
-    }
-
-    pub fn image_name(text: &str) -> ImageName {
-        ImageName(HyphenatedName::try_from(text.to_owned()).unwrap())
+        VmId::try_from(text.to_owned()).unwrap()
     }
 
     pub fn disk_name(text: &str) -> DiskName {
@@ -125,15 +109,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_name_is_one_safe_path_component() {
-        assert!(HyphenatedName::try_from("a".repeat(64)).is_ok());
-        assert!(HyphenatedName::try_from("Run-7".to_owned()).is_ok());
+    fn a_vm_id_is_one_safe_path_component() {
+        assert!(VmId::try_from("a".repeat(64)).is_ok());
+        assert!(VmId::try_from("Run-7".to_owned()).is_ok());
 
         let long = "a".repeat(65);
         for text in ["", &long, "-a", "a/b", "a.b", "a_b", "..", "é"] {
             assert_eq!(
-                HyphenatedName::try_from(text.to_owned()),
-                Err(InvalidName(text.to_owned()))
+                VmId::try_from(text.to_owned()),
+                Err(InvalidVmId(text.to_owned()))
             );
         }
     }
@@ -141,7 +125,6 @@ mod tests {
     #[test]
     fn each_kind_of_name_is_checked_when_it_is_parsed() {
         assert!(serde_json::from_str::<VmId>(r#""a/b""#).is_err());
-        assert!(serde_json::from_str::<ImageName>(r#""a/b""#).is_err());
         assert!(serde_json::from_str::<DiskName>(r#""a/b""#).is_err());
     }
 

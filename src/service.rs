@@ -10,6 +10,7 @@ use std::time::Duration;
 use crate::config::{self, ConfigError};
 use crate::connection::{self, Environment};
 use crate::host::{self, CgroupError, CgroupParent, HostPaths, PathError};
+use crate::images::ImageStore;
 use crate::log::Event;
 use crate::registry::Registry;
 use crate::vm::VmHost;
@@ -37,6 +38,7 @@ pub fn serve(config_file: &Path, paths: HostPaths) -> Result<(), ServiceError> {
     let listener = host::listen(&paths, config.client)?;
 
     let environment = Arc::new(Environment {
+        images: ImageStore::new(paths.images()),
         registry: Arc::new(Registry::new(config.max_vms)),
         host: VmHost {
             config,

@@ -10,26 +10,6 @@ pkgs.testers.runNixOSTest {
     pkgs,
     ...
   }: let
-    guest = import ./guest.nix {inherit pkgs;};
-
-    boot = {
-      inherit (guest) kernel initrd kernelArgs;
-      readOnlyDisks = [
-        {
-          name = "base";
-          path = guest.base;
-        }
-      ];
-      writeDisks = [
-        {
-          name = "data";
-          path = guest.data;
-        }
-      ];
-      memoryMib = 256;
-      cpus = 1;
-    };
-
     guest-run = pkgs.writers.writePython3Bin "guest-run" {} (builtins.readFile ./guest-run.py);
   in {
     imports = [module];
@@ -37,7 +17,7 @@ pkgs.testers.runNixOSTest {
     virtualisation = {
       memorySize = 3072;
       cores = 2;
-      # For the bad copies of the image files and the disk of the image `large`.
+      # For the images and the disks of `large`.
       diskSize = 4096;
     };
 
@@ -52,28 +32,17 @@ pkgs.testers.runNixOSTest {
 
     environment.systemPackages = [pkgs.curl pkgs.python3 pkgs.socat pkgs.strace guest-run];
 
+    environment.etc."boot-image".source = import ./guest.nix {inherit pkgs;};
+
     services.segno-vmd = {
       enable = true;
       user = "segno";
       maxVms = 2;
-      images = {
-        inherit boot;
-        # Its copy takes long enough for the test to stop it.
-        large =
-          boot
-          // {
-            writeDisks = [
-              {
-                name = "data";
-                path = "/var/lib/fixtures/large";
-              }
-            ];
-          };
-        broken = boot // {kernel = pkgs.writeText "not-a-kernel" "This is not a kernel.\n";};
-      };
+      maxMemoryMib = 256;
+      maxCpus = 1;
     };
 
-    # The test makes the disk of the image `large` first, then it starts the service.
+    # The test imports the first images before the service runs.
     systemd.services.segno-vmd.wantedBy = lib.mkForce [];
   };
 

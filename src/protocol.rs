@@ -6,12 +6,13 @@ use std::str::Utf8Error;
 
 use serde::{Deserialize, Serialize};
 
-use crate::names::{ImageName, VmId};
+use crate::images::ImageId;
+use crate::names::VmId;
 
 #[derive(PartialEq, Eq, Debug, Deserialize)]
 #[serde(tag = "request", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
-    Start { image: ImageName, vm: VmId },
+    Start { image: ImageId, vm: VmId },
     // A struct variant, because serde accepts extra fields on a unit variant.
     Stop {},
     Delete { vm: VmId },
@@ -82,11 +83,23 @@ impl From<InvalidRequest> for RequestError {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum RequestError {
     UnknownImage,
+    ImageTooLarge,
+    /// The disks of the VM belong to this image.
+    ImageMismatch {
+        image: ImageId,
+    },
     VmAlreadyRunning,
     VmLimitReached,
-    StartFailed { reason: String, console: String },
-    InvalidRequest { reason: String },
-    Internal { reason: String },
+    StartFailed {
+        reason: String,
+        console: String,
+    },
+    InvalidRequest {
+        reason: String,
+    },
+    Internal {
+        reason: String,
+    },
 }
 
 pub enum Response {
@@ -137,14 +150,17 @@ impl Response {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::names::examples::{image_name, vm_id};
+    use crate::images::examples::image_id;
+    use crate::names::examples::vm_id;
 
     #[test]
     fn each_request_parses() {
+        let image = image_id('a');
+        let start = format!(r#"{{"request":"start","image":"{image}","vm":"run-7"}}"#);
         assert_eq!(
-            parse_request(br#"{"request":"start","image":"agent","vm":"run-7"}"#).unwrap(),
+            parse_request(start.as_bytes()).unwrap(),
             Request::Start {
-                image: image_name("agent"),
+                image,
                 vm: vm_id("run-7")
             }
         );
@@ -160,7 +176,8 @@ mod tests {
 
     #[test]
     fn bad_requests_are_refused() {
-        let refused: [&[u8]; 9] = [
+        let refused: [&[u8]; 10] = [
+            br#"{"request":"start","image":"agent","vm":"a"}"#,
             br#"{"request":"reboot"}"#,
             br#"{"request":"delete","vm":"a","path":"/x"}"#,
             br#"{"request":"stop","vm":"a"}"#,
@@ -191,7 +208,18 @@ mod tests {
 
     #[test]
     fn each_response_is_one_json_line() {
+        let image = image_id('a');
+        let mismatch =
+            format!(r#"{{"ok":false,"error":{{"type":"image_mismatch","image":"{image}"}}}}"#);
         let cases = [
+            (
+                Response::Error(RequestError::ImageMismatch { image }),
+                mismatch.as_str(),
+            ),
+            (
+                Response::Error(RequestError::ImageTooLarge),
+                r#"{"ok":false,"error":{"type":"image_too_large"}}"#,
+            ),
             (
                 Response::Started {
                     vsock: "/run/segno-vmd/vsock/run-7/vsock.sock".into(),

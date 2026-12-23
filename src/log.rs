@@ -4,6 +4,7 @@ use std::io::{self, Write};
 
 use serde::Serialize;
 
+use crate::images::ImageId;
 use crate::names::VmId;
 use crate::users::Slot;
 
@@ -17,6 +18,10 @@ pub enum Event<'a> {
         reason: String,
     },
     ConnectionFailed {
+        reason: String,
+    },
+    ImageDamaged {
+        image: &'a ImageId,
         reason: String,
     },
     StartFailed {
@@ -56,6 +61,7 @@ impl Event<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::images::examples::image_id;
     use crate::names::examples::vm_id;
     use crate::registry::examples::registry;
 
@@ -64,7 +70,17 @@ mod tests {
         let vm = vm_id("run-7");
         let reservation = registry(1).reserve(&vm).unwrap();
         let reason = || "a\n\"b\"".to_owned();
+        let image = image_id('a');
+        let image_damaged =
+            format!(r#"{{"event":"image_damaged","image":"{image}","reason":"a\n\"b\""}}"#);
         let cases = [
+            (
+                Event::ImageDamaged {
+                    image: &image,
+                    reason: reason(),
+                },
+                image_damaged.as_str(),
+            ),
             (
                 Event::ServiceNotStarted { reason: reason() },
                 r#"{"event":"service_not_started","reason":"a\n\"b\""}"#,

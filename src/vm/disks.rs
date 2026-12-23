@@ -12,12 +12,16 @@ use rustix::process::{Pid, PidfdFlags, pidfd_open};
 
 use crate::host::{PathError, flush, ignore_missing, remove_tree, remove_unfinished};
 use crate::images::spec::Disk;
+use crate::images::{ImageId, InvalidDigest, LeasedImage};
 use crate::log::Event;
 use crate::names::{DiskName, VmId};
 use crate::registry::{DeletionClaim, Reservation};
 use crate::tool::{self, ToolError};
 use crate::trusted_file::VmReadableFile;
 use crate::wait::{CopyEvent, exit_or_close};
+
+/// A disk name has no `-`, so this file never collides with a disk.
+const IMAGE_RECORD: &str = "image-id";
 
 /// A VM ID cannot start with `.`, so the names of unfinished directories never collide with a VM.
 #[derive(Clone)]
@@ -68,7 +72,7 @@ impl VmDisks {
 pub fn prepare(
     store: &DiskStore,
     reservation: &mut Reservation,
-    templates: &[Disk<VmReadableFile>],
+    leased: &LeasedImage,
     client: BorrowedFd<'_>,
 ) -> Result<VmDisks, PrepareError> {
     let directory = store.disks_of(reservation.vm());
@@ -77,15 +81,41 @@ pub fn prepare(
         .map_err(|error| PathError::new(&directory, error))?;
 
     let kind = if was_started {
-        require_all_disks(&directory, templates)?;
+        require_same_image(&directory, leased.id())?;
+        require_all_disks(&directory, leased.image().disks.writable())?;
         StartKind::Restart
     } else {
-        copy_templates(store, reservation.vm(), templates, client)?;
+        copy_templates(store, reservation.vm(), leased, client)?;
         publish_copy(store, reservation)?;
         StartKind::First
     };
 
     Ok(VmDisks { directory, kind })
+}
+
+fn require_same_image(directory: &Path, image: &ImageId) -> Result<(), PrepareError> {
+    let recorded = read_image_record(directory).map_err(PrepareError::ImageRecord)?;
+
+    if recorded != *image {
+        return Err(PrepareError::OtherImage(recorded));
+    }
+
+    Ok(())
+}
+
+fn read_image_record(directory: &Path) -> Result<ImageId, ImageRecordError> {
+    let path = directory.join(IMAGE_RECORD);
+    let text = fs::read_to_string(&path)
+        .map_err(|error| ImageRecordError::Read(PathError::new(&path, error)))?;
+
+    ImageId::try_from(text).map_err(|error| ImageRecordError::Invalid { path, error })
+}
+
+fn write_image_record(directory: &Path, image: &ImageId) -> Result<(), PathError> {
+    let path = directory.join(IMAGE_RECORD);
+    fs::write(&path, image.to_string()).map_err(|error| PathError::new(&path, error))?;
+
+    flush(&path)
 }
 
 fn require_all_disks(
@@ -106,13 +136,13 @@ fn require_all_disks(
 fn copy_templates(
     store: &DiskStore,
     vm: &VmId,
-    templates: &[Disk<VmReadableFile>],
+    leased: &LeasedImage,
     client: BorrowedFd<'_>,
 ) -> Result<(), PrepareError> {
     let unfinished = store.unfinished_copy_of(vm);
     remove_tree(&unfinished)?;
 
-    let copied = copy_all(&unfinished, templates, client);
+    let copied = copy_all(&unfinished, leased, client);
 
     if copied.is_err()
         && let Err(error) = remove_tree(&unfinished)
@@ -130,7 +160,7 @@ fn copy_templates(
 
 fn copy_all(
     directory: &Path,
-    templates: &[Disk<VmReadableFile>],
+    leased: &LeasedImage,
     client: BorrowedFd<'_>,
 ) -> Result<(), PrepareError> {
     DirBuilder::new()
@@ -138,7 +168,9 @@ fn copy_all(
         .create(directory)
         .map_err(|error| PathError::new(directory, error))?;
 
-    for disk in templates {
+    write_image_record(directory, leased.id())?;
+
+    for disk in leased.image().disks.writable() {
         let target = directory.join(&disk.name);
         copy_sparse(disk.file.path(), &target, client)?;
 
@@ -270,6 +302,8 @@ pub fn remove_leftovers(store: &DiskStore) -> Result<(), PathError> {
 
 #[derive(Debug)]
 pub enum PrepareError {
+    OtherImage(ImageId),
+    ImageRecord(ImageRecordError),
     MissingDisk(DiskName),
     ClientClosed,
     Copy {
@@ -288,12 +322,39 @@ impl From<PathError> for PrepareError {
 impl fmt::Display for PrepareError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::OtherImage(image) => write!(formatter, "the disks belong to the image {image}"),
+            Self::ImageRecord(error) => error.fmt(formatter),
             Self::MissingDisk(name) => write!(formatter, "write disk is missing: {name}"),
             Self::ClientClosed => formatter.write_str("the client closed the connection"),
             Self::Copy { template, reason } => {
                 write!(formatter, "cp {}: {reason}", template.display())
             }
             Self::Path(error) => error.fmt(formatter),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum ImageRecordError {
+    Read(PathError),
+    Invalid { path: PathBuf, error: InvalidDigest },
+}
+
+impl ImageRecordError {
+    /// Without the path, because a client must not see the paths of the host.
+    pub fn cause(&self) -> &dyn fmt::Display {
+        match self {
+            Self::Read(error) => error.io_error(),
+            Self::Invalid { error, .. } => error,
+        }
+    }
+}
+
+impl fmt::Display for ImageRecordError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Read(error) => error.fmt(formatter),
+            Self::Invalid { path, error } => write!(formatter, "{}: {error}", path.display()),
         }
     }
 }
@@ -305,6 +366,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+    use crate::images::examples::{image_id, leased_image};
     use crate::names::examples::{disk_name, vm_id};
     use crate::registry::Registry;
     use crate::registry::examples::registry;
@@ -316,7 +378,6 @@ mod tests {
         state: PathBuf,
         store: DiskStore,
         registry: Arc<Registry>,
-        templates: Vec<Disk<VmReadableFile>>,
         client: UnixStream,
         peer: Option<UnixStream>,
     }
@@ -339,10 +400,6 @@ mod tests {
             Self {
                 store: DiskStore::new(state.join("vms")),
                 registry: registry(1),
-                templates: vec![Disk {
-                    name: disk_name("data"),
-                    file: vm_readable_file(template),
-                }],
                 state,
                 client,
                 peer: Some(peer),
@@ -354,12 +411,21 @@ mod tests {
         }
 
         fn prepare(&self, reservation: &mut Reservation) -> Result<VmDisks, PrepareError> {
-            prepare(
-                &self.store,
-                reservation,
-                &self.templates,
-                self.client.as_fd(),
-            )
+            self.prepare_from(image_id('a'), reservation)
+        }
+
+        fn prepare_from(
+            &self,
+            image: ImageId,
+            reservation: &mut Reservation,
+        ) -> Result<VmDisks, PrepareError> {
+            let data = Disk {
+                name: disk_name("data"),
+                file: vm_readable_file(self.state.join("template")),
+            };
+            let leased = leased_image(&self.state, image, vec![data]);
+
+            prepare(&self.store, reservation, &leased, self.client.as_fd())
         }
 
         fn delete(&self) -> Result<(), PathError> {
@@ -419,12 +485,47 @@ mod tests {
     #[test]
     fn a_restart_fails_without_a_write_disk() {
         let fixture = Fixture::new("missing");
-        fs::create_dir(fixture.state.join("vms/a")).unwrap();
+        let mut reservation = fixture.reserve();
+        let disks = fixture.prepare(&mut reservation).unwrap();
+        fs::remove_file(disks.path_of(&disk_name("data"))).unwrap();
 
-        let error = fixture.prepare(&mut fixture.reserve()).unwrap_err();
+        let error = fixture.prepare(&mut reservation).unwrap_err();
 
         assert_eq!(error.to_string(), "write disk is missing: data");
         assert_eq!(fixture.entries(), ["a"]);
+    }
+
+    #[test]
+    fn a_restart_needs_the_image_of_the_first_start() {
+        let fixture = Fixture::new("other-image");
+        let mut reservation = fixture.reserve();
+        fixture.prepare(&mut reservation).unwrap();
+
+        let error = fixture
+            .prepare_from(image_id('b'), &mut reservation)
+            .unwrap_err();
+
+        assert!(matches!(error, PrepareError::OtherImage(image) if image == image_id('a')));
+        assert!(fixture.prepare(&mut reservation).is_ok());
+    }
+
+    #[test]
+    fn a_restart_needs_a_valid_image_record() {
+        let fixture = Fixture::new("record");
+        let mut reservation = fixture.reserve();
+        fixture.prepare(&mut reservation).unwrap();
+        let record = fixture.state.join("vms/a").join(IMAGE_RECORD);
+
+        let mut cause = || match fixture.prepare(&mut reservation).unwrap_err() {
+            PrepareError::ImageRecord(error) => error.cause().to_string(),
+            other => panic!("not a record error: {other}"),
+        };
+
+        fs::write(&record, "sha256:a").unwrap();
+        assert_eq!(cause(), InvalidDigest.to_string());
+
+        fs::remove_file(&record).unwrap();
+        assert!(cause().contains("No such file"));
     }
 
     #[test]

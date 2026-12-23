@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use crate::config::Config;
 use crate::host::{CgroupParent, HostPaths, PathError};
+use crate::images::LeasedImage;
 use crate::images::spec::Image;
 use crate::log::Event;
 use crate::registry::Reservation;
@@ -42,23 +43,21 @@ pub struct StartFailure {
 pub fn start(
     host: &VmHost,
     mut reservation: Reservation,
-    image: &Image,
+    leased: LeasedImage,
     client: &UnixStream,
 ) -> Result<RunningVm, StartFailure> {
-    let disks = disks::prepare(
-        &host.disks,
-        &mut reservation,
-        image.disks.writable(),
-        client.as_fd(),
-    )
-    .map_err(|error| StartFailure {
-        error: error.into(),
-        console: String::new(),
-    })?;
+    let disks = disks::prepare(&host.disks, &mut reservation, &leased, client.as_fd()).map_err(
+        |error| StartFailure {
+            error: error.into(),
+            console: String::new(),
+        },
+    )?;
+    // From here, the image record of the disks keeps the image in the store.
+    let image = leased.end_lease();
 
     let plan = StartPlan {
         host,
-        image,
+        image: &image,
         client,
         deadline: Instant::now() + host.start_limit,
     };
@@ -233,6 +232,7 @@ mod tests {
 
     use super::*;
     use crate::host::examples::{cgroup_parent, host_paths};
+    use crate::images::examples::{image_id, leased_image};
     use crate::names::examples::vm_id;
     use crate::registry::examples::registry;
     use crate::registry::{Registry, ReserveError};
@@ -266,8 +266,9 @@ mod tests {
 
         fn guard(&self) -> VmGuard {
             let mut reservation = self.registry.reserve(&vm_id("a")).unwrap();
-            let disks =
-                disks::prepare(&self.store, &mut reservation, &[], self.client.as_fd()).unwrap();
+            let leased = leased_image(&self.directory, image_id('a'), vec![]);
+            let disks = disks::prepare(&self.store, &mut reservation, &leased, self.client.as_fd())
+                .unwrap();
             let slot = reservation.slot();
 
             VmGuard {

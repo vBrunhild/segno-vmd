@@ -3,17 +3,19 @@ use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 
+use crate::images::{ImageId, ImageStore, OpenImageError};
 use crate::log::Event;
-use crate::names::{ImageName, VmId};
+use crate::names::VmId;
 use crate::protocol::lines::{Line, LineReader};
 use crate::protocol::{InvalidRequest, Request, RequestError, Response, parse_request};
 use crate::registry::{Registry, ReserveError, VmInUse};
-use crate::vm::disks::{self, StartKind};
-use crate::vm::{self, RunningVm, VmHost};
+use crate::vm::disks::{self, PrepareError, StartKind};
+use crate::vm::{self, RunningVm, StartError, StartFailure, VmHost};
 use crate::wait::{IdleEvent, input_or_exit};
 
 pub struct Environment {
     pub host: VmHost,
+    pub images: ImageStore,
     pub registry: Arc<Registry>,
 }
 
@@ -100,31 +102,33 @@ impl Connection<'_> {
         }
     }
 
-    fn start(&mut self, image: &ImageName, vm: &VmId) -> Result<Response, RequestError> {
+    fn start(&mut self, image: &ImageId, vm: &VmId) -> Result<Response, RequestError> {
         if self.running.is_some() {
             return Err(InvalidRequest::VmAlreadyOnConnection.into());
         }
 
         let host = &self.environment.host;
-        let image = host
-            .config
+        let leased = self
+            .environment
             .images
-            .get(image)
-            .ok_or(RequestError::UnknownImage)?;
+            .open(image, &host.config.image_limits)
+            .inspect_err(|error| {
+                if let OpenImageError::Damaged(damage) = error {
+                    Event::ImageDamaged {
+                        image,
+                        reason: damage.to_string(),
+                    }
+                    .write();
+                }
+            })?;
         let reservation = self.environment.registry.reserve(vm)?;
 
-        let running = vm::start(host, reservation, image, self.stream).map_err(|failure| {
-            let reason = failure.error.to_string();
+        let running = vm::start(host, reservation, leased, self.stream).inspect_err(|failure| {
             Event::StartFailed {
                 vm,
-                reason: reason.clone(),
+                reason: failure.error.to_string(),
             }
             .write();
-
-            RequestError::StartFailed {
-                reason,
-                console: failure.console,
-            }
         })?;
 
         let response = Response::Started {
@@ -146,6 +150,33 @@ impl Connection<'_> {
         })?;
 
         Ok(Response::Done)
+    }
+}
+
+impl From<OpenImageError> for RequestError {
+    fn from(error: OpenImageError) -> Self {
+        match error {
+            OpenImageError::Unknown => Self::UnknownImage,
+            OpenImageError::TooLarge => Self::ImageTooLarge,
+            OpenImageError::Damaged(damage) => Self::Internal {
+                reason: format!("damaged image: {}", damage.cause()),
+            },
+        }
+    }
+}
+
+impl From<StartFailure> for RequestError {
+    fn from(failure: StartFailure) -> Self {
+        match failure.error {
+            StartError::Disks(PrepareError::OtherImage(image)) => Self::ImageMismatch { image },
+            StartError::Disks(PrepareError::ImageRecord(error)) => Self::Internal {
+                reason: format!("image record of the VM: {}", error.cause()),
+            },
+            error => Self::StartFailed {
+                reason: error.to_string(),
+                console: failure.console,
+            },
+        }
     }
 }
 

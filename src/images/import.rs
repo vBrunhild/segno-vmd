@@ -24,8 +24,8 @@ pub fn import(store: &ImageStore, directory: &Path) -> Result<ImageId, ImportErr
     let spec = source.read_spec()?;
 
     let staged = change.stage()?;
-    let manifest = spec.try_map(|part, name| source.copy(&name, &staged.path_of(part)))?;
-    let id = write_manifest(&manifest, &staged.manifest())?;
+    let manifest = spec.try_map(|part, name| source.copy(&name, &staged.files().path_of(part)))?;
+    let id = write_manifest(&manifest, &staged.files().manifest())?;
     staged.publish(&id)?;
 
     Ok(id)

@@ -171,7 +171,7 @@ const fn judge_vm_access(facts: FileFacts) -> Result<(), Distrust> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Distrust {
+pub enum Distrust {
     NotRegularFile,
     NotDirectory,
     NotOwnedByRoot,
@@ -198,7 +198,7 @@ pub struct UntrustedFile {
 }
 
 #[derive(Debug)]
-enum Reason {
+pub enum Reason {
     Io(io::Error),
     Distrusted(Distrust),
     NotFirecracker,
@@ -211,16 +211,24 @@ impl UntrustedFile {
             reason,
         }
     }
+
+    pub const fn reason(&self) -> &Reason {
+        &self.reason
+    }
 }
 
 impl fmt::Display for UntrustedFile {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{}: ", self.path.display())?;
+        write!(formatter, "{}: {}", self.path.display(), self.reason)
+    }
+}
 
-        match &self.reason {
-            Reason::Io(error) => error.fmt(formatter),
-            Reason::Distrusted(distrust) => distrust.fmt(formatter),
-            Reason::NotFirecracker => formatter.write_str("the file name is not firecracker"),
+impl fmt::Display for Reason {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Io(error) => error.fmt(formatter),
+            Self::Distrusted(distrust) => distrust.fmt(formatter),
+            Self::NotFirecracker => formatter.write_str("the file name is not firecracker"),
         }
     }
 }

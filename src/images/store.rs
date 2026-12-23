@@ -1,13 +1,15 @@
 //! Only root can reach the store. A stored image never changes.
 
+use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::host::{PathError, create_directory, flush, remove_tree, remove_unfinished};
+use crate::trusted_file::{UntrustedFile, VmReadableFile};
 
 use super::id::ImageId;
-use super::spec::ImagePart;
+use super::spec::{Image, ImageLimits, ImagePart, Manifest};
 
 pub struct ImageStore {
     directory: PathBuf,
@@ -18,8 +20,34 @@ impl ImageStore {
         Self { directory }
     }
 
-    fn image(&self, id: &ImageId) -> PathBuf {
-        self.directory.join(id.hex())
+    fn files_of(&self, id: &ImageId) -> ImageFiles {
+        ImageFiles {
+            directory: self.directory.join(id.hex()),
+        }
+    }
+
+    pub fn open(&self, id: &ImageId, limits: &ImageLimits) -> Result<LeasedImage, OpenImageError> {
+        let lock = UseLock::share(&self.directory)?;
+        let files = self.files_of(id);
+
+        if !files.exist()? {
+            return Err(OpenImageError::Unknown);
+        }
+
+        let manifest = files.read_manifest()?;
+        if !limits.allow(&manifest) {
+            return Err(OpenImageError::TooLarge);
+        }
+
+        let image = manifest
+            .try_map(|part, _digest| VmReadableFile::resolve(&files.path_of(part)))
+            .map_err(DamagedImage::File)?;
+
+        Ok(LeasedImage {
+            id: id.clone(),
+            image,
+            _lock: lock,
+        })
     }
 
     /// Waits while another command changes the store.
@@ -47,36 +75,99 @@ fn open_lock(path: &Path) -> Result<File, PathError> {
         .map_err(|error| PathError::new(path, error))
 }
 
-pub struct StoreChange<'a> {
-    store: &'a ImageStore,
-    _lock: File,
+/// The store keeps the image until the lease ends.
+pub struct LeasedImage {
+    id: ImageId,
+    image: Image,
+    _lock: UseLock,
 }
 
-impl StoreChange<'_> {
-    pub fn stage(&self) -> Result<StagedImage<'_>, PathError> {
-        // The process ID, because the `cp` of a killed import can still run.
-        let directory = self
-            .store
-            .directory
-            .join(format!(".new-{}", std::process::id()));
-        create_directory(&directory, 0o700)?;
+impl LeasedImage {
+    pub const fn id(&self) -> &ImageId {
+        &self.id
+    }
 
-        let staged = StagedImage {
-            store: self.store,
-            directory,
-        };
-        create_directory(&staged.disks(), 0o700)?;
+    pub const fn image(&self) -> &Image {
+        &self.image
+    }
 
-        Ok(staged)
+    pub fn end_lease(self) -> Image {
+        self.image
     }
 }
 
-pub struct StagedImage<'a> {
-    store: &'a ImageStore,
+struct UseLock {
+    _file: File,
+}
+
+impl UseLock {
+    /// Opens the file for each lease: clones of one descriptor share one lock,
+    /// and the first unlock would end it for all of them.
+    fn share(images: &Path) -> Result<Self, PathError> {
+        let path = images.join(".use.lock");
+        let file = open_lock(&path)?;
+        file.lock_shared()
+            .map_err(|error| PathError::new(&path, error))?;
+
+        Ok(Self { _file: file })
+    }
+}
+
+#[derive(Debug)]
+pub enum OpenImageError {
+    Unknown,
+    TooLarge,
+    Damaged(DamagedImage),
+}
+
+impl From<DamagedImage> for OpenImageError {
+    fn from(damage: DamagedImage) -> Self {
+        Self::Damaged(damage)
+    }
+}
+
+impl From<PathError> for OpenImageError {
+    fn from(error: PathError) -> Self {
+        Self::Damaged(DamagedImage::Path(error))
+    }
+}
+
+#[derive(Debug)]
+pub enum DamagedImage {
+    Path(PathError),
+    Manifest {
+        path: PathBuf,
+        error: serde_json::Error,
+    },
+    File(UntrustedFile),
+}
+
+impl DamagedImage {
+    /// Without the path, because a client must not see the paths of the host.
+    pub fn cause(&self) -> &dyn fmt::Display {
+        match self {
+            Self::Path(error) => error.io_error(),
+            Self::Manifest { error, .. } => error,
+            Self::File(file) => file.reason(),
+        }
+    }
+}
+
+impl fmt::Display for DamagedImage {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Path(error) => error.fmt(formatter),
+            Self::Manifest { path, error } => write!(formatter, "{}: {error}", path.display()),
+            Self::File(file) => file.fmt(formatter),
+        }
+    }
+}
+
+pub struct ImageFiles {
     directory: PathBuf,
 }
 
-impl StagedImage<'_> {
+impl ImageFiles {
     pub fn path_of(&self, part: ImagePart<'_>) -> PathBuf {
         match part {
             ImagePart::Kernel => self.directory.join("kernel"),
@@ -93,16 +184,63 @@ impl StagedImage<'_> {
         self.directory.join("disks")
     }
 
-    pub fn publish(self, id: &ImageId) -> Result<(), PathError> {
-        let image = self.store.image(id);
-        let is_stored = image
+    fn exist(&self) -> Result<bool, PathError> {
+        self.directory
             .try_exists()
-            .map_err(|error| PathError::new(&image, error))?;
+            .map_err(|error| PathError::new(&self.directory, error))
+    }
 
-        if !is_stored {
-            flush(&self.disks())?;
-            flush(&self.directory)?;
-            fs::rename(&self.directory, &image).map_err(|error| PathError::new(&image, error))?;
+    fn read_manifest(&self) -> Result<Manifest, DamagedImage> {
+        let path = self.manifest();
+        let json =
+            fs::read(&path).map_err(|error| DamagedImage::Path(PathError::new(&path, error)))?;
+
+        serde_json::from_slice(&json).map_err(|error| DamagedImage::Manifest { path, error })
+    }
+}
+
+pub struct StoreChange<'a> {
+    store: &'a ImageStore,
+    _lock: File,
+}
+
+impl StoreChange<'_> {
+    pub fn stage(&self) -> Result<StagedImage<'_>, PathError> {
+        // The process ID, because the `cp` of a killed import can still run.
+        let directory = self
+            .store
+            .directory
+            .join(format!(".new-{}", std::process::id()));
+        create_directory(&directory, 0o700)?;
+
+        let staged = StagedImage {
+            store: self.store,
+            files: ImageFiles { directory },
+        };
+        create_directory(&staged.files.disks(), 0o700)?;
+
+        Ok(staged)
+    }
+}
+
+pub struct StagedImage<'a> {
+    store: &'a ImageStore,
+    files: ImageFiles,
+}
+
+impl StagedImage<'_> {
+    pub const fn files(&self) -> &ImageFiles {
+        &self.files
+    }
+
+    pub fn publish(self, id: &ImageId) -> Result<(), PathError> {
+        let stored = self.store.files_of(id);
+
+        if !stored.exist()? {
+            flush(&self.files.disks())?;
+            flush(&self.files.directory)?;
+            fs::rename(&self.files.directory, &stored.directory)
+                .map_err(|error| PathError::new(&stored.directory, error))?;
         }
 
         // Also for a stored image: an earlier import may have died before its flush.
@@ -113,6 +251,135 @@ impl StagedImage<'_> {
 impl Drop for StagedImage<'_> {
     fn drop(&mut self) {
         // After a failure here, the next command removes the directory.
-        let _ = remove_tree(&self.directory);
+        let _ = remove_tree(&self.files.directory);
+    }
+}
+
+#[cfg(test)]
+pub mod examples {
+    use super::{ImageId, LeasedImage, Path, UseLock, VmReadableFile};
+    use crate::images::spec::examples::{cpus, memory};
+    use crate::images::spec::{Disk, ImageDisks, ImageSpec};
+    use crate::trusted_file::examples::vm_readable_file;
+
+    pub fn leased_image(
+        images: &Path,
+        id: ImageId,
+        write_disks: Vec<Disk<VmReadableFile>>,
+    ) -> LeasedImage {
+        LeasedImage {
+            id,
+            image: ImageSpec {
+                kernel: vm_readable_file("/kernel"),
+                initrd: None,
+                kernel_args: String::new(),
+                memory: memory(256),
+                cpus: cpus(1),
+                disks: ImageDisks::new(vec![], write_disks).unwrap(),
+            },
+            _lock: UseLock::share(images).unwrap(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::images::id::examples::image_id;
+    use crate::images::spec::examples::{cpus, memory};
+
+    struct Fixture {
+        store: ImageStore,
+    }
+
+    impl Fixture {
+        fn new(label: &str) -> Self {
+            let directory = std::env::temp_dir()
+                .join(format!("segno-vmd-store-{label}-{}", std::process::id()));
+            fs::create_dir_all(directory.join(image_id('a').hex())).unwrap();
+
+            Self {
+                store: ImageStore::new(directory),
+            }
+        }
+
+        fn write_manifest(&self, text: &str) {
+            fs::write(self.store.files_of(&image_id('a')).manifest(), text).unwrap();
+        }
+
+        fn refusal(&self, id: char) -> OpenImageError {
+            let limits = ImageLimits {
+                memory: memory(256),
+                cpus: cpus(2),
+            };
+
+            self.store.open(&image_id(id), &limits).err().unwrap()
+        }
+
+        fn damage(&self) -> DamagedImage {
+            match self.refusal('a') {
+                OpenImageError::Damaged(damage) => damage,
+                other => panic!("not damaged: {other:?}"),
+            }
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.store.directory).unwrap();
+        }
+    }
+
+    fn manifest(memory_mib: u32, cpus: u8) -> String {
+        json!({
+            "version": 1,
+            "kernel": image_id('b'),
+            "initrd": null,
+            "kernelArgs": "",
+            "memoryMib": memory_mib,
+            "cpus": cpus,
+            "readOnlyDisks": [],
+            "writeDisks": []
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn an_id_that_is_not_in_the_store_is_unknown() {
+        let fixture = Fixture::new("unknown");
+
+        assert!(matches!(fixture.refusal('b'), OpenImageError::Unknown));
+    }
+
+    #[test]
+    fn an_image_over_one_limit_is_too_large() {
+        let fixture = Fixture::new("limits");
+
+        for (memory_mib, cpus) in [(257, 2), (256, 3)] {
+            fixture.write_manifest(&manifest(memory_mib, cpus));
+            assert!(matches!(fixture.refusal('a'), OpenImageError::TooLarge));
+        }
+
+        // Within the limits, the open continues to the kernel, which is missing.
+        fixture.write_manifest(&manifest(256, 2));
+        assert!(matches!(fixture.damage(), DamagedImage::File(_)));
+    }
+
+    #[test]
+    fn the_cause_of_a_damage_has_no_path() {
+        let fixture = Fixture::new("damage");
+        let directory = fixture.store.directory.display().to_string();
+
+        for text in [None, Some("{}".to_owned()), Some(manifest(256, 1))] {
+            if let Some(text) = &text {
+                fixture.write_manifest(text);
+            }
+            let damage = fixture.damage();
+
+            assert!(damage.to_string().starts_with(&directory), "{damage}");
+            assert!(!damage.cause().to_string().contains('/'), "{damage}");
+        }
     }
 }

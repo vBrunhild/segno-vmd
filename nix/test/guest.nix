@@ -46,10 +46,34 @@
       truncate -s 16M $out
       mkfs.ext4 -q -d root $out
     '';
-in {
-  kernel = "${kernel.dev}/vmlinux";
-  initrd = "${initrd}/initrd";
-  kernelArgs = "console=ttyS0 reboot=k panic=1";
-  base = disk "base";
-  data = disk "data";
-}
+
+  spec = pkgs.writeText "image.json" (builtins.toJSON {
+    version = 1;
+    kernel = "vmlinux";
+    initrd = "initrd";
+    kernelArgs = "console=ttyS0 reboot=k panic=1";
+    memoryMib = 256;
+    cpus = 1;
+    readOnlyDisks = [
+      {
+        name = "base";
+        file = "base.ext4";
+      }
+    ];
+    writeDisks = [
+      {
+        name = "data";
+        file = "data.ext4";
+      }
+    ];
+  });
+in
+  # Copies, because an import refuses links.
+  pkgs.runCommand "boot-image" {} ''
+    mkdir $out
+    cp ${spec} $out/image.json
+    cp ${kernel.dev}/vmlinux $out/vmlinux
+    cp ${initrd}/initrd $out/initrd
+    cp ${disk "base"} $out/base.ext4
+    cp ${disk "data"} $out/data.ext4
+  ''

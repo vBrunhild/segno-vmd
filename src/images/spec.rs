@@ -272,6 +272,18 @@ impl TryFrom<u8> for CpuCount {
     }
 }
 
+#[derive(Debug)]
+pub struct ImageLimits {
+    pub memory: MemoryMib,
+    pub cpus: CpuCount,
+}
+
+impl ImageLimits {
+    pub const fn allow<File>(&self, image: &ImageSpec<File>) -> bool {
+        image.memory.get() <= self.memory.get() && image.cpus.get() <= self.cpus.get()
+    }
+}
+
 #[derive(PartialEq, Eq, Debug)]
 pub struct InvalidCpuCount;
 
