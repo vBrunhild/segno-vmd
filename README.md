@@ -147,6 +147,7 @@ A log line never holds output of a guest.
 - Run `sync` in the guest before `stop` if the data is needed.
 - After a restart of the worker, retry a start that answers `vm_already_running`.
   The old VM may need a moment to stop.
+- Retry a `start` or a `delete` that answers `vm_already_running` while a `delete` of the same VM runs.
 
 ## Duties of the guest
 
