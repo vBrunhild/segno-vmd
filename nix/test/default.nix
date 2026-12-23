@@ -31,19 +31,13 @@ pkgs.testers.runNixOSTest {
     };
 
     guest-run = pkgs.writers.writePython3Bin "guest-run" {} (builtins.readFile ./guest-run.py);
-
-    make-snapshot = pkgs.writeShellApplication {
-      name = "make-snapshot";
-      runtimeInputs = [pkgs.curl pkgs.jq guest-run];
-      text = builtins.readFile ./make-snapshot.sh;
-    };
   in {
     imports = [module];
 
     virtualisation = {
       memorySize = 3072;
       cores = 2;
-      # For the snapshot, the bad copies of the image files and the disk of the image `large`.
+      # For the bad copies of the image files and the disk of the image `large`.
       diskSize = 4096;
     };
 
@@ -56,7 +50,7 @@ pkgs.testers.runNixOSTest {
       group = "nogroup";
     };
 
-    environment.systemPackages = [pkgs.curl pkgs.python3 pkgs.socat pkgs.strace guest-run make-snapshot];
+    environment.systemPackages = [pkgs.curl pkgs.python3 pkgs.socat pkgs.strace guest-run];
 
     services.segno-vmd = {
       enable = true;
@@ -64,20 +58,6 @@ pkgs.testers.runNixOSTest {
       maxVms = 2;
       images = {
         inherit boot;
-        warm =
-          boot
-          // {
-            writeDisks = [
-              {
-                name = "data";
-                path = "/var/lib/fixtures/data";
-              }
-            ];
-            snapshot = {
-              state = "/var/lib/fixtures/state";
-              memory = "/var/lib/fixtures/memory";
-            };
-          };
         # Its copy takes long enough for the test to stop it.
         large =
           boot
@@ -93,7 +73,7 @@ pkgs.testers.runNixOSTest {
       };
     };
 
-    # The test makes the snapshot first, then it starts the service.
+    # The test makes the disk of the image `large` first, then it starts the service.
     systemd.services.segno-vmd.wantedBy = lib.mkForce [];
   };
 

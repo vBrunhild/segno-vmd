@@ -123,13 +123,6 @@ def guest(vm: str, command: str) -> str:
     ).strip()
 
 
-def was_restored(vm: str) -> bool:
-    # The snapshot contains /tmp/warm. A boot starts with an empty /tmp.
-    answer = guest(vm, "test -e /tmp/warm && echo restored || echo booted")
-    assert answer in ("restored", "booted"), answer
-    return answer == "restored"
-
-
 def vm_pid(vm: str) -> str:
     wanted = machine.succeed(f"stat -c %d:%i {VSOCK}/{vm}")
     for pid in machine.succeed("pgrep -x firecracker").split():
@@ -163,12 +156,13 @@ assert found, exec_start
 binary, config_file = found.groups()
 config = json.loads(machine.succeed(f"cat {config_file}"))
 
-with subtest("make the snapshot"):
-    machine.succeed(f"unshare --mount make-snapshot {config_file}")
-    # The file system ignores what follows it. Random data, because `cp` skips zeros.
-    machine.succeed(
-        "cd /var/lib/fixtures && cp data large && head -c 400M /dev/urandom >> large"
-    )
+# The file system ignores what follows it. Random data, because `cp` skips zeros.
+data_disk = config["images"]["boot"]["writeDisks"][0]["path"]
+machine.succeed(
+    "mkdir -p /var/lib/fixtures",
+    f"cat {data_disk} > /var/lib/fixtures/large",
+    "head -c 400M /dev/urandom >> /var/lib/fixtures/large",
+)
 
 with subtest("invalid configuration is refused"):
 
@@ -211,8 +205,6 @@ with subtest("invalid configuration is refused"):
         ["images", "boot", "initrd"],
         ["images", "boot", "readOnlyDisks", 0, "path"],
         ["images", "boot", "writeDisks", 0, "path"],
-        ["images", "warm", "snapshot", "state"],
-        ["images", "warm", "snapshot", "memory"],
     ]
     for number, keys in enumerate(paths):
         source = config
@@ -296,37 +288,28 @@ with subtest("refused requests"):
     assert json.loads(output)["error"]["type"] == "invalid_request", output
     assert_clean()
 
-with subtest("start boots an image without a snapshot"):
+with subtest("the first start copies the disks"):
     first = Client()
-    first.start("boot", "cold", restarted=False)
-    assert not was_restored("cold")
-    disks = guest("cold", "cat /mnt/name /sys/block/vda/ro /sys/block/vdb/ro")
+    first.start("boot", "kept", restarted=False)
+    disks = guest("kept", "cat /mnt/name /sys/block/vda/ro /sys/block/vdb/ro")
     assert disks.split() == ["data", "1", "0"], disks
-    first.stop()
-    assert_clean()
-
-with subtest("the first start restores the snapshot"):
-    first.start("warm", "warm", restarted=False)
-    assert was_restored("warm")
 
 with subtest("stop keeps the disks and a later start boots from them"):
-    guest("warm", "echo kept > /mnt/kept && sync")
+    guest("kept", "echo kept > /mnt/kept && sync")
     first.stop()
     assert_clean()
-    first.start("warm", "warm", restarted=True)
-    assert guest("warm", "cat /mnt/kept") == "kept"
-    assert not was_restored("warm")
+    first.start("boot", "kept", restarted=True)
+    assert guest("kept", "cat /mnt/kept") == "kept"
 
 with subtest("delete"):
     second = Client()
-    second.refused({"request": "delete", "vm": "warm"}, "vm_already_running")
+    second.refused({"request": "delete", "vm": "kept"}, "vm_already_running")
     first.stop()
-    second.delete("warm")
-    machine.succeed(f"test ! -e {STATE}/warm")
-    second.delete("warm")
-    first.start("warm", "warm", restarted=False)
-    assert was_restored("warm")
-    assert guest("warm", "test -e /mnt/kept || echo gone") == "gone"
+    second.delete("kept")
+    machine.succeed(f"test ! -e {STATE}/kept")
+    second.delete("kept")
+    first.start("boot", "kept", restarted=False)
+    assert guest("kept", "test -e /mnt/kept || echo gone") == "gone"
     first.stop()
     assert_clean()
 
@@ -377,7 +360,6 @@ with subtest("a VM sees only its own files"):
             "kernel",
             "run",
             "run/firecracker.socket",
-            "snapshot",
             "vsock",
             "vsock/vsock.sock",
         ]
@@ -531,15 +513,14 @@ with subtest("a start that takes too long"):
     set_freeze(True)
     before = time.monotonic()
     error = second.refused(
-        {"request": "start", "image": "warm", "vm": "slow"}, "start_failed"
+        {"request": "start", "image": "boot", "vm": "slow"}, "start_failed"
     )
     duration = time.monotonic() - before
     assert 55 <= duration <= 90, (duration, error)
     assert_clean()
     set_freeze(False)
     # The guest never ran, so this is a first start again.
-    second.start("warm", "slow", restarted=False)
-    assert was_restored("slow")
+    second.start("boot", "slow", restarted=False)
     second.stop()
 
 with subtest("a VM that exits by itself"):
@@ -565,14 +546,13 @@ with subtest("a killed service leaves no VM"):
 
 with subtest("the service dies during the first start"):
     set_freeze(True)
-    second.post({"request": "start", "image": "warm", "vm": "interrupted"})
+    second.post({"request": "start", "image": "boot", "vm": "interrupted"})
     wait_for_a_vm_process()
     second.assert_unanswered()
     kill_service()
     wait_until_clean()
     second = Client()
-    second.start("warm", "interrupted", restarted=True)
-    assert not was_restored("interrupted")
+    second.start("boot", "interrupted", restarted=True)
     second.stop()
     assert_clean()
 
@@ -621,7 +601,7 @@ with subtest("a kill at each short stage of a start"):
         machine.wait_until_succeeds(
             f"grep -q '^TracerPid:.*[1-9]' /proc/{main_pid()}/status", timeout=30
         )
-        client.post({"request": "start", "image": "warm", "vm": vm})
+        client.post({"request": "start", "image": "boot", "vm": vm})
         machine.wait_until_succeeds(f"grep -q {shlex.quote(text)} {TRACE}", timeout=60)
         # `strace` adds the result only after the call, so the service still waits before it.
         machine.fail(f"grep {shlex.quote(text)} {TRACE} | grep -q ' = '")
@@ -629,9 +609,10 @@ with subtest("a kill at each short stage of a start"):
 
     stages = [
         ("mount", "mount", 1, "mount("),
-        ("load", "sendto", 1, "PUT /snapshot/load"),
+        ("configure", "sendto", 1, "PUT /boot-source"),
         ("handover", "lchown", 1, "lchown("),
-        ("resume", "sendto", 2, "PATCH /vm"),
+        # After the boot source, two disks, the machine and the vsock.
+        ("run", "sendto", 6, "PUT /actions"),
     ]
     for stage, call, when, text in stages:
         vm = f"client-{stage}"
@@ -641,10 +622,10 @@ with subtest("a kill at each short stage of a start"):
         wait_until_clean(60)
         machine.succeed("systemctl stop trace")
         second = Client()
-        answer = second.send({"request": "start", "image": "warm", "vm": vm})
+        answer = second.send({"request": "start", "image": "boot", "vm": vm})
         assert answer["ok"] is True, answer
-        # Firecracker may have accepted the resume, so the guest may have run.
-        assert stage == "resume" or answer["restarted"] is False, answer
+        # Firecracker may have accepted the request, so the guest may have run.
+        assert stage == "run" or answer["restarted"] is False, answer
         second.stop()
         assert_clean()
 
@@ -655,7 +636,7 @@ with subtest("a kill at each short stage of a start"):
         wait_until_clean(60)
         machine.succeed("systemctl stop trace || true")
         second = Client()
-        second.start("warm", vm, restarted=True)
+        second.start("boot", vm, restarted=True)
         second.stop()
         assert_clean()
 

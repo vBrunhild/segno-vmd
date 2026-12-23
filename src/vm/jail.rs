@@ -6,23 +6,19 @@ use std::path::{Path, PathBuf};
 use rustix::io::Errno;
 use rustix::mount::{MountFlags, UnmountFlags, mount, mount_bind, mount_remount, unmount};
 
-use crate::config::{Image, Snapshot};
+use crate::config::Image;
 use crate::host::{HostPaths, PathError, ignore_missing};
 use crate::names::VmId;
 use crate::users::{ClientUserId, Slot, VmUserId};
 
 use super::disks::VmDisks;
 
-// These paths are the same for each VM, because a snapshot contains them.
 pub const API_SOCKET: &str = "/run/firecracker.socket";
 pub const KERNEL: &str = "/kernel";
 pub const INITRD: &str = "/initrd";
 pub const DISKS: &str = "/disks";
-pub const SNAPSHOT_STATE: &str = "/snapshot/state";
-pub const SNAPSHOT_MEMORY: &str = "/snapshot/memory";
 pub const VSOCK_SOCKET: &str = "/vsock/vsock.sock";
 
-const SNAPSHOT: &str = "/snapshot";
 const VSOCK: &str = "/vsock";
 const VSOCK_SOCKET_NAME: &str = "vsock.sock";
 
@@ -58,11 +54,6 @@ impl Jail {
         self.bind_vsock()
     }
 
-    pub fn bind_snapshot(&self, snapshot: &Snapshot) -> Result<(), PathError> {
-        bind_read_only(snapshot.state.path(), &self.on_host(SNAPSHOT_STATE))?;
-        bind_read_only(snapshot.memory.path(), &self.on_host(SNAPSHOT_MEMORY))
-    }
-
     fn mount_root(&self) -> Result<(), PathError> {
         create_directory(&self.tmpfs, 0o700)?;
         mount(
@@ -75,7 +66,7 @@ impl Jail {
         .map_err(|error| PathError::new(&self.tmpfs, error))?;
 
         create_directory(&self.root(), 0o755)?;
-        for directory in [DISKS, VSOCK, SNAPSHOT] {
+        for directory in [DISKS, VSOCK] {
             create_directory(&self.on_host(directory), 0o755)?;
         }
 

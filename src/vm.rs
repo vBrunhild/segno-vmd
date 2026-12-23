@@ -10,7 +10,7 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
-use crate::config::{Config, Image, Snapshot};
+use crate::config::{Config, Image};
 use crate::host::{CgroupParent, HostPaths, PathError};
 use crate::log::Event;
 use crate::registry::Reservation;
@@ -58,7 +58,6 @@ pub fn start(
     let plan = StartPlan {
         host,
         image,
-        mode: start_mode(disks.kind(), image.snapshot.as_ref()),
         client,
         deadline: Instant::now() + host.start_limit,
     };
@@ -77,23 +76,9 @@ fn run_stages(vm: VmGuard, plan: StartPlan<'_>) -> Result<RunningVm, StartError>
 
     MountedJail::mount(vm, plan)?
         .launch()?
-        .load()?
+        .configure()?
         .hand_vsock_to(client)?
         .run()
-}
-
-#[derive(Clone, Copy, Debug)]
-pub enum StartMode<'a> {
-    Restore(&'a Snapshot),
-    Boot,
-}
-
-/// A snapshot matches only the disks that it was made with.
-const fn start_mode(kind: StartKind, snapshot: Option<&Snapshot>) -> StartMode<'_> {
-    match (kind, snapshot) {
-        (StartKind::First, Some(snapshot)) => StartMode::Restore(snapshot),
-        (StartKind::First, None) | (StartKind::Restart, _) => StartMode::Boot,
-    }
 }
 
 enum DiskFate {
@@ -246,7 +231,6 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::config::trusted_file::examples::vm_readable_file;
     use crate::host::examples::{cgroup_parent, host_paths};
     use crate::names::examples::vm_id;
     use crate::registry::examples::registry;
@@ -343,25 +327,5 @@ mod tests {
             fixture.registry.reserve(&vm_id("a")).err(),
             Some(ReserveError::InUse)
         );
-    }
-
-    #[test]
-    fn only_a_first_start_restores_a_snapshot() {
-        let snapshot = Snapshot {
-            state: vm_readable_file("/state"),
-            memory: vm_readable_file("/memory"),
-        };
-
-        assert!(matches!(
-            start_mode(StartKind::First, Some(&snapshot)),
-            StartMode::Restore(_)
-        ));
-        for (kind, snapshot) in [
-            (StartKind::First, None),
-            (StartKind::Restart, Some(&snapshot)),
-            (StartKind::Restart, None),
-        ] {
-            assert!(matches!(start_mode(kind, snapshot), StartMode::Boot));
-        }
     }
 }

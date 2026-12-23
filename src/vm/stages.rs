@@ -11,12 +11,11 @@ use crate::wait::Vigil;
 
 use super::disks::StartKind;
 use super::firecracker::{ApiRequest, DriveAccess, FailedRequest, FirecrackerApi};
-use super::{StartError, StartMode, VmGuard, VmHost};
+use super::{StartError, VmGuard, VmHost};
 
 pub struct StartPlan<'a> {
     pub host: &'a VmHost,
     pub image: &'a Image,
-    pub mode: StartMode<'a>,
     pub client: &'a UnixStream,
     pub deadline: Instant,
 }
@@ -40,11 +39,6 @@ impl<'a> MountedJail<'a> {
     pub fn mount(vm: VmGuard, plan: StartPlan<'a>) -> Result<Self, StartError> {
         vm.jail.mount(plan.image, &vm.disks)?;
 
-        match plan.mode {
-            StartMode::Restore(snapshot) => vm.jail.bind_snapshot(snapshot)?,
-            StartMode::Boot => {}
-        }
-
         Ok(Self { vm, plan })
     }
 
@@ -66,17 +60,14 @@ pub struct LaunchedVm<'a> {
 }
 
 impl<'a> LaunchedVm<'a> {
-    pub fn load(self) -> Result<LoadedVm<'a>, StartError> {
+    pub fn configure(self) -> Result<ConfiguredVm<'a>, StartError> {
         let vigil = self.plan.vigil(&self.process);
         let mut api = FirecrackerApi::connect(&self.vm.jail.api_socket(), &vigil)
             .map_err(StartError::Connect)?;
 
-        match self.plan.mode {
-            StartMode::Restore(_) => api.send(&vigil, &ApiRequest::LoadPausedSnapshot)?,
-            StartMode::Boot => configure(&mut api, &vigil, self.plan.image)?,
-        }
+        send_configuration(&mut api, &vigil, self.plan.image)?;
 
-        Ok(LoadedVm {
+        Ok(ConfiguredVm {
             vm: self.vm,
             plan: self.plan,
             process: self.process,
@@ -85,7 +76,7 @@ impl<'a> LaunchedVm<'a> {
     }
 }
 
-fn configure(
+fn send_configuration(
     api: &mut FirecrackerApi,
     vigil: &Vigil<'_>,
     image: &Image,
@@ -113,14 +104,14 @@ fn configure(
     api.send(vigil, &ApiRequest::AddVsock)
 }
 
-pub struct LoadedVm<'a> {
+pub struct ConfiguredVm<'a> {
     vm: VmGuard,
     plan: StartPlan<'a>,
     process: OwnedFd,
     api: FirecrackerApi,
 }
 
-impl<'a> LoadedVm<'a> {
+impl<'a> ConfiguredVm<'a> {
     pub fn hand_vsock_to(self, client: ClientUserId) -> Result<ReachableVm<'a>, StartError> {
         self.vm.jail.hand_vsock_to(client)?;
 
@@ -142,12 +133,8 @@ pub struct ReachableVm<'a> {
 
 impl ReachableVm<'_> {
     pub fn run(mut self) -> Result<RunningVm, StartError> {
-        let request = match self.plan.mode {
-            StartMode::Restore(_) => ApiRequest::ResumeVm,
-            StartMode::Boot => ApiRequest::StartInstance,
-        };
         let vigil = self.plan.vigil(&self.process);
-        self.api.send(&vigil, &request)?;
+        self.api.send(&vigil, &ApiRequest::StartInstance)?;
 
         self.vm.keep_disks();
 

@@ -27,7 +27,6 @@ services.segno-vmd = {
     writeDisks = [{name = "data"; path = "${guest}/data.ext4";}];
     memoryMib = 2048;
     cpus = 2;
-    snapshot = null;
   };
 };
 ```
@@ -47,7 +46,6 @@ Options under `services.segno-vmd`:
 | `images.<name>.writeDisks` | A list of `{ name, path }`. Each VM gets its own copy. |
 | `images.<name>.memoryMib` | The memory of the guest. |
 | `images.<name>.cpus` | 1 to 32. |
-| `images.<name>.snapshot` | `null` or `{ state, memory }`. |
 
 A disk name has only letters, digits and `_`.
 The guest sees the read-only disks first, then the write disks, each in the listed order.
@@ -58,7 +56,7 @@ The service refuses to start if a configured file does not meet these rules:
 - It is a regular file, owned by root, not writable by group or others.
 - Each parent directory is owned by root and not writable by group or others.
   A sticky directory, such as `/nix/store`, is allowed.
-- Kernel, initrd, read-only disks and snapshot files are readable by all users.
+- Kernel, initrd and read-only disks are readable by all users.
 
 Image files cannot be under `/home`, `/root`, `/tmp` or `/var/tmp`.
 The service cannot see these directories.
@@ -113,9 +111,8 @@ After an error the connection stays open. The only exception is a too long line.
 ## Disks and starts
 
 The first start of a VM ID copies the write disks to `/var/lib/segno-vmd/vms/<vm>/`.
-It restores the snapshot of the image. Without a snapshot it boots.
 
-Each later start boots from these disks. It never restores the snapshot.
+Each later start boots from these disks.
 The answer has `"restarted":true`.
 
 If a first start fails for any reason, the copies are removed.
@@ -153,21 +150,6 @@ A log line never holds output of a guest.
 
 Retry outgoing vsock connections.
 The worker can create its sockets only after the answer to `start`. The guest already runs then.
-
-## Snapshots
-
-This version does not make snapshots. A snapshot must be made like this:
-
-- Use the paths inside the jail: `/kernel`, `/initrd`, `/disks/<name>` and `/vsock/vsock.sock`.
-- Use the same disk names, disk order and read-only flags as the image.
-- Use the drive ID that is equal to the disk name.
-- Use the same `cpus` and `memoryMib`.
-- Use vsock with `guest_cid` 3.
-- Use no network device, no balloon, no virtio-mem and no `--enable-pci`.
-- The write disk files of the image must be the disks from the moment of the snapshot.
-
-The service loads the files as `/snapshot/state` and `/snapshot/memory`.
-After a restore, open vsock connections are reset. Listeners in the guest stay.
 
 ## Development
 

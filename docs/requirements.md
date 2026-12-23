@@ -32,8 +32,8 @@ Rules:
 
 - The connection keeps the VM alive. If it closes for any reason, the VM stops. A killed worker therefore leaves no VM behind.
 - If `segno-vmd` stops, crashes or is killed, no VM keeps running. After its restart, nothing left over from earlier VMs prevents a new start.
-- The first start of a VM ID copies the write disks of the image and restores the snapshot of the image. If the image has no snapshot, it boots.
-- Each later start boots from the existing write disks. It never restores the snapshot, because its memory does not match the changed disks. This must also hold if the service died in the middle of the first start.
+- The first start of a VM ID copies the write disks of the image and boots.
+- Each later start boots from the existing write disks. This must also hold if the service died in the middle of the first start.
 - A start that fails or takes too long returns an error with the end of the console output and leaves no process or mount.
 
 ## Isolation
@@ -48,10 +48,10 @@ Rules:
 
 ## Images
 
-- The NixOS configuration registers images by name. An image has a kernel, an initrd, a kernel command line, read-only disks, write disks that are copied per VM, a size in memory and CPUs, and an optional snapshot (state file and memory file).
+- The NixOS configuration registers images by name. An image has a kernel, an initrd, a kernel command line, read-only disks, write disks that are copied per VM, and a size in memory and CPUs.
 - The service refuses to start if the configuration is invalid.
-- Disks and the memory file are large (gigabytes). Shared files are not copied per VM.
-- Making snapshots is not part of this version.
+- Disks are large (gigabytes). Shared files are not copied per VM.
+- Snapshots are not part of this version. Firecracker does not defend against a crafted snapshot, so the service must make its own.
 
 ## Form
 

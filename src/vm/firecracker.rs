@@ -10,7 +10,7 @@ use crate::names::DiskName;
 use crate::wait::Vigil;
 
 use self::http::HttpConnection;
-use super::jail::{DISKS, INITRD, KERNEL, SNAPSHOT_MEMORY, SNAPSHOT_STATE, VSOCK_SOCKET};
+use super::jail::{DISKS, INITRD, KERNEL, VSOCK_SOCKET};
 
 pub use self::http::ApiError;
 
@@ -27,9 +27,7 @@ pub enum ApiRequest<'a> {
         memory: MemoryMib,
     },
     AddVsock,
-    LoadPausedSnapshot,
     StartInstance,
-    ResumeVm,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -45,9 +43,7 @@ impl ApiRequest<'_> {
             Self::AddDrive { name, .. } => ("PUT", format!("/drives/{name}")),
             Self::SetMachine { .. } => ("PUT", "/machine-config".to_owned()),
             Self::AddVsock => ("PUT", "/vsock".to_owned()),
-            Self::LoadPausedSnapshot => ("PUT", "/snapshot/load".to_owned()),
             Self::StartInstance => ("PUT", "/actions".to_owned()),
-            Self::ResumeVm => ("PATCH", "/vm".to_owned()),
         };
 
         Endpoint { method, path }
@@ -74,13 +70,7 @@ impl ApiRequest<'_> {
                 "guest_cid": 3,
                 "uds_path": VSOCK_SOCKET,
             }),
-            Self::LoadPausedSnapshot => json!({
-                "snapshot_path": SNAPSHOT_STATE,
-                "mem_backend": {"backend_type": "File", "backend_path": SNAPSHOT_MEMORY},
-                "resume_vm": false,
-            }),
             Self::StartInstance => json!({"action_type": "InstanceStart"}),
-            Self::ResumeVm => json!({"state": "Resumed"}),
         }
     }
 }
@@ -192,24 +182,6 @@ mod tests {
             &ApiRequest::StartInstance,
             "PUT /actions",
             &json!({"action_type": "InstanceStart"}),
-        );
-    }
-
-    #[test]
-    fn the_requests_of_a_restore() {
-        assert_request(
-            &ApiRequest::LoadPausedSnapshot,
-            "PUT /snapshot/load",
-            &json!({
-                "snapshot_path": "/snapshot/state",
-                "mem_backend": {"backend_type": "File", "backend_path": "/snapshot/memory"},
-                "resume_vm": false,
-            }),
-        );
-        assert_request(
-            &ApiRequest::ResumeVm,
-            "PATCH /vm",
-            &json!({"state": "Resumed"}),
         );
     }
 }

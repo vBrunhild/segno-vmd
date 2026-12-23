@@ -29,15 +29,6 @@
       writeDisks = disks;
       memoryMib = mkOption {type = types.ints.positive;};
       cpus = mkOption {type = types.ints.between 1 32;};
-      snapshot = mkOption {
-        type = types.nullOr (types.submodule {
-          options = {
-            state = mkOption {type = types.path;};
-            memory = mkOption {type = types.path;};
-          };
-        });
-        default = null;
-      };
     };
   };
 

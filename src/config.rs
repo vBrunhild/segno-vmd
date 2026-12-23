@@ -31,7 +31,6 @@ pub struct Image {
     pub disks: ImageDisks,
     pub memory: MemoryMib,
     pub cpus: CpuCount,
-    pub snapshot: Option<Snapshot>,
 }
 
 /// No two disks of an image have the same name, because they share one directory in the jail.
@@ -62,12 +61,6 @@ pub struct ReadOnlyDisk {
 pub struct WriteDisk {
     pub name: DiskName,
     pub template: RootOwnedFile,
-}
-
-#[derive(Debug)]
-pub struct Snapshot {
-    pub state: VmReadableFile,
-    pub memory: VmReadableFile,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Deserialize, Serialize)]
@@ -169,13 +162,11 @@ struct RawImage {
     write_disks: Vec<RawDisk>,
     memory_mib: MemoryMib,
     cpus: CpuCount,
-    snapshot: Option<RawSnapshot>,
 }
 
 impl RawImage {
     fn resolve(self, name: &ImageName) -> Result<Image, ConfigError> {
         let disks = resolve_disks(name, self.read_only_disks, self.write_disks)?;
-        let snapshot = self.snapshot.map(RawSnapshot::resolve).transpose()?;
 
         Ok(Image {
             kernel: VmReadableFile::resolve(&self.kernel)?,
@@ -184,7 +175,6 @@ impl RawImage {
             disks,
             memory: self.memory_mib,
             cpus: self.cpus,
-            snapshot,
         })
     }
 }
@@ -236,22 +226,6 @@ impl RawDisk {
         Ok(WriteDisk {
             name: self.name,
             template: RootOwnedFile::resolve(&self.path)?,
-        })
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct RawSnapshot {
-    state: PathBuf,
-    memory: PathBuf,
-}
-
-impl RawSnapshot {
-    fn resolve(self) -> Result<Snapshot, UntrustedFile> {
-        Ok(Snapshot {
-            state: VmReadableFile::resolve(&self.state)?,
-            memory: VmReadableFile::resolve(&self.memory)?,
         })
     }
 }
@@ -328,8 +302,7 @@ mod tests {
                     "readOnlyDisks": [{"name": "base", "path": "/a/base"}],
                     "writeDisks": [{"name": "data", "path": "/a/data"}],
                     "memoryMib": 256,
-                    "cpus": 1,
-                    "snapshot": {"state": "/a/state", "memory": "/a/memory"}
+                    "cpus": 1
                 }
             }
         })
@@ -354,18 +327,11 @@ mod tests {
         assert_eq!(config.max_vms.get(), 2);
         assert_eq!(image.memory_mib.get(), 256);
         assert_eq!(image.write_disks[0].path, Path::new("/a/data"));
-        assert!(image.snapshot.is_some());
-        assert!(parse_changed(|value| value["images"]["agent"]["snapshot"] = Value::Null).is_ok());
     }
 
     #[test]
     fn unknown_fields_are_refused_in_each_struct() {
-        for pointer in [
-            "",
-            "/images/agent",
-            "/images/agent/readOnlyDisks/0",
-            "/images/agent/snapshot",
-        ] {
+        for pointer in ["", "/images/agent", "/images/agent/readOnlyDisks/0"] {
             let reason = refusal(|value| value.pointer_mut(pointer).unwrap()["extra"] = json!(1));
 
             assert!(reason.contains("unknown field"), "{pointer}: {reason}");
@@ -375,8 +341,13 @@ mod tests {
     #[test]
     fn missing_fields_and_bad_names_are_refused() {
         assert!(
-            refusal(|value| value["images"]["agent"]["snapshot"] = json!({"state": "/a/state"}))
-                .contains("missing field")
+            refusal(|value| {
+                value["images"]["agent"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("kernel");
+            })
+            .contains("missing field")
         );
         assert!(
             refusal(|value| value["images"]["agent"]["writeDisks"][0]["name"] = json!("a-b"))
