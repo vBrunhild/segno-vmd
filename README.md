@@ -19,15 +19,8 @@ services.segno-vmd = {
   enable = true;
   user = "segno";
   maxVms = 4;
-  images.agent = {
-    kernel = "${guest}/vmlinux";
-    initrd = "${guest}/initrd";
-    kernelArgs = "console=ttyS0 reboot=k panic=1";
-    readOnlyDisks = [{name = "system"; path = "${guest}/system.ext4";}];
-    writeDisks = [{name = "data"; path = "${guest}/data.ext4";}];
-    memoryMib = 2048;
-    cpus = 2;
-  };
+  maxMemoryMib = 4096;
+  maxCpus = 4;
 };
 ```
 
@@ -39,32 +32,138 @@ Options under `services.segno-vmd`:
 | `package` | The `segno-vmd` package. |
 | `user` | The only user who may connect. It must exist in `/etc/passwd`. It cannot be root or a user of the VMs. The module does not create it. |
 | `maxVms` | How many VMs may run at the same time. |
-| `images.<name>.kernel` | An uncompressed kernel (`vmlinux`). |
-| `images.<name>.initrd` | The initrd. |
-| `images.<name>.kernelArgs` | The kernel command line. |
-| `images.<name>.readOnlyDisks` | A list of `{ name, path }`. All VMs share these files. |
-| `images.<name>.writeDisks` | A list of `{ name, path }`. Each VM gets its own copy. |
-| `images.<name>.memoryMib` | The memory of the guest. |
-| `images.<name>.cpus` | 1 to 32. |
+| `maxMemoryMib` | The largest guest memory that an image may ask for. |
+| `maxCpus` | The largest number of CPUs that an image may ask for, 1 to 32. |
 
-A disk name has only letters, digits and `_`.
-The guest sees the read-only disks first, then the write disks, each in the listed order.
-So they are `vda`, `vdb` and so on.
-
-The service refuses to start if a configured file does not meet these rules:
-
-- It is a regular file, owned by root, not writable by group or others.
-- Each parent directory is owned by root and not writable by group or others.
-  A sticky directory, such as `/nix/store`, is allowed.
-- Kernel, initrd and read-only disks are readable by all users.
-
-Image files cannot be under `/home`, `/root`, `/tmp` or `/var/tmp`.
-The service cannot see these directories.
+The module also installs the `segno-vmd` command.
 
 A change of the configuration restarts the service. This stops all VMs.
 
 Each VM may use its guest memory plus 128 MiB, no swap, `cpus` CPUs and `cpus + 8` processes.
 The VMs use the user IDs and group IDs from `0x70000000` on. Do not use them for other things.
+
+## Images
+
+An image is a directory with `image.json` and the files that it names.
+Any tool can make it. Root imports it while the service runs:
+
+```
+$ sudo segno-vmd import ./my-image
+sha256:9f2c…
+```
+
+The command copies the image into a store that only root can reach, and prints the image ID.
+The import is the approval: the client can start each image in the store, and no other image.
+
+**Import only from a directory that the client cannot write.**
+Otherwise the client can change the files after you looked at them.
+
+### Format
+
+```json
+{
+  "version": 1,
+  "kernel": "vmlinux",
+  "initrd": "initrd",
+  "kernelArgs": "console=ttyS0 reboot=k panic=1",
+  "memoryMib": 2048,
+  "cpus": 2,
+  "readOnlyDisks": [{ "name": "system", "file": "system.ext4" }],
+  "writeDisks": [{ "name": "data", "file": "data.ext4" }]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `version` | Always 1. |
+| `kernel` | An uncompressed kernel (`vmlinux`). |
+| `initrd` | Optional. Without it, the kernel needs built-in drivers for its root disk. |
+| `kernelArgs` | The kernel command line. |
+| `memoryMib` | The memory of the guest. |
+| `cpus` | 1 to 32. |
+| `readOnlyDisks` | All VMs of the image share these files. |
+| `writeDisks` | Each VM gets its own copy. |
+
+- All fields except `initrd` are required. An unknown field is an error.
+- `image.json` has at most 64 KiB.
+- Each file is a regular file directly in the directory. A symbolic link is refused.
+  The directory itself can be a symbolic link, such as `./result`.
+- A disk name has only letters, digits and `_`. No two disks have the same name.
+- The guest sees the read-only disks first, then the write disks, each in the listed order.
+  So they are `vda`, `vdb` and so on.
+- The import does not limit the size of an image. If the disk is full, the import fails and removes its copy.
+
+### Image ID
+
+The ID is the SHA-256 of a manifest: `image.json` with the digest of each file in place of its name.
+The same content gives the same ID on each host.
+The names of the source files do not change the ID. Each other change gives a new ID.
+
+### Example with Nix
+
+Copy the files with `cp`. `linkFarm` makes symbolic links, which the import refuses.
+
+```nix
+pkgs.runCommand "my-image" {} ''
+  mkdir $out
+  cp ${spec} $out/image.json
+  cp ${kernel.dev}/vmlinux $out/vmlinux
+  cp ${rootDisk} $out/root.ext4
+''
+```
+
+`nix/test/guest.nix` is a complete image with an initrd.
+`nix/test/guest-without-initrd.nix` is a complete image that boots from its read-only disk.
+
+### Example without Nix
+
+The kernel needs built-in drivers for virtio block devices and ext4.
+`rootfs` is a directory with the files of the guest, for example from `docker export`.
+
+```
+mkdir my-image
+cp linux/vmlinux my-image/vmlinux
+truncate -s 2G my-image/root.ext4
+mkfs.ext4 -d rootfs my-image/root.ext4
+cat > my-image/image.json <<'EOF'
+{
+  "version": 1,
+  "kernel": "vmlinux",
+  "kernelArgs": "console=ttyS0 reboot=k panic=1 root=/dev/vda ro init=/sbin/init",
+  "memoryMib": 1024,
+  "cpus": 1,
+  "readOnlyDisks": [{ "name": "root", "file": "root.ext4" }],
+  "writeDisks": []
+}
+EOF
+sudo segno-vmd import my-image
+```
+
+### Remove an image
+
+```
+sudo segno-vmd remove sha256:9f2c…
+```
+
+The command refuses if the disks of a VM need the image, and names these VMs. Delete them first.
+It also refuses while a VM starts. Try again then.
+
+The client can block a removal, because it can start VMs and keep their disks.
+To remove an image in any case:
+
+1. Stop the service.
+2. Delete the directories of the named VMs in `/var/lib/segno-vmd/vms`.
+3. Remove the image.
+4. Start the service.
+
+### Repair an image
+
+If a stored image is damaged, a start answers `internal`. The event `image_damaged` in the log has the path.
+
+1. Stop the service.
+2. Delete the directory of the image in `/var/lib/segno-vmd/images`. Its name is the ID without `sha256:`.
+3. Import the image again.
+4. Start the service.
 
 ## Protocol
 
@@ -72,7 +171,7 @@ The socket is `/run/segno-vmd/vmd.sock`.
 Send one JSON object per line. Each request gets one line as the answer.
 
 ```
-{"request":"start","image":"agent","vm":"run-7"}
+{"request":"start","image":"sha256:9f2c…","vm":"run-7"}
 {"request":"stop"}
 {"request":"delete","vm":"run-7"}
 ```
@@ -83,8 +182,9 @@ Send one JSON object per line. Each request gets one line as the answer.
 {"ok":false,"error":{"type":"vm_limit_reached"}}
 ```
 
-A VM ID and an image name start with a letter or a digit.
-They have only letters, digits and `-`, and at most 64 characters.
+A VM ID starts with a letter or a digit.
+It has only letters, digits and `-`, and at most 64 characters.
+An image ID is `sha256:` and 64 lowercase hex digits.
 A line has at most 4096 bytes. After a longer line, the service closes the connection.
 
 - `start` starts the VM. It answers when the VM runs.
@@ -99,7 +199,9 @@ The VM stops when the connection closes. A half-closed connection counts as clos
 
 | Error type | Fields | Meaning |
 |---|---|---|
-| `unknown_image` | | No image has this name. |
+| `unknown_image` | | The store has no image with this ID. |
+| `image_mismatch` | `image` | The disks of this VM belong to the image in `image`. |
+| `image_too_large` | | The image needs more memory or CPUs than the configuration allows. |
 | `vm_already_running` | | A VM with this ID runs, starts, stops or is being deleted. |
 | `vm_limit_reached` | | `maxVms` VMs run. |
 | `start_failed` | `reason`, `console` | The VM did not start. `console` is the end of its console output. |
@@ -123,10 +225,9 @@ A start fails after 60 seconds. The disk copy does not count.
 
 Data that the guest flushed can be lost if the host loses power.
 
-**Warning:** The service does not record the image of a VM ID.
-A later start with another image that has the same write disk names works.
-It boots the old disks with the new kernel and the new read-only disks.
-Use `delete` first if this is not wanted.
+The disks of a VM belong to the image of its first start.
+A start with another image answers `image_mismatch` and does not change the disks.
+To change the image, use `delete` first. This deletes the data of the VM.
 
 ## Logs
 

@@ -17,7 +17,7 @@ Commands, files and output of agents go directly from the worker to the VM. They
 
 One JSON object per line, one response per request.
 
-- `start`: an image name and a VM ID. It starts the VM and returns the path of its vsock socket and whether the VM was restarted.
+- `start`: an image ID and a VM ID. It starts the VM and returns the path of its vsock socket and whether the VM was restarted.
 - `stop`: stops the VM of this connection and keeps its write disks.
 - `delete`: deletes the write disks of a stopped VM. Deleting a VM that does not exist succeeds, because the caller repeats it after a crash.
 
@@ -25,7 +25,7 @@ Rules:
 
 - A request never contains a path, a user ID, a command or a Firecracker option.
 - Unknown fields, unknown requests, invalid IDs and lines above a fixed length are refused.
-- Errors are typed data. A caller can tell apart: unknown image, VM already running, VM limit reached, start failed.
+- Errors are typed data. A caller can tell apart: unknown image, disks of another image, image above the limits, VM already running, VM limit reached, start failed.
 - One connection owns at most one running VM. The same VM ID cannot run twice at the same time.
 
 ## Life of a VM
@@ -34,6 +34,7 @@ Rules:
 - If `segno-vmd` stops, crashes or is killed, no VM keeps running. After its restart, nothing left over from earlier VMs prevents a new start.
 - The first start of a VM ID copies the write disks of the image and boots.
 - Each later start boots from the existing write disks. This must also hold if the service died in the middle of the first start.
+- A start of the same VM ID with another image is refused.
 - A start that fails or takes too long returns an error with the end of the console output and leaves no process or mount.
 
 ## Isolation
@@ -48,10 +49,13 @@ Rules:
 
 ## Images
 
-- The NixOS configuration registers images by name. An image has a kernel, an initrd, a kernel command line, read-only disks, write disks that are copied per VM, and a size in memory and CPUs.
-- The service refuses to start if the configuration is invalid.
+- Root imports images while the service runs, from any source. No change of the system configuration is necessary.
+- The client can start only images that root imported. It names an image by its ID, a hash of the complete content.
+- A stored image never changes. An image that the disks of a VM need cannot be removed.
+- An image has a kernel, an optional initrd, a kernel command line, read-only disks, write disks that are copied per VM, and a size in memory and CPUs.
+- The configuration limits the memory and the CPUs of an image. The service refuses to start if the configuration is invalid.
 - Disks are large (gigabytes). Shared files are not copied per VM.
-- Snapshots are not part of this version. Firecracker does not defend against a crafted snapshot, so the service must make its own.
+- Snapshots are not part of this version. Firecracker does not defend against a crafted snapshot, so an import of a snapshot is not safe.
 
 ## Form
 
@@ -69,7 +73,7 @@ Rules:
 
 - A Nix flake with the package, a development shell, a NixOS module and checks. `/home/brunhild/repositories/math-rocks` and `/home/brunhild/repositories/kdson` show the usual style.
 - `nix flake check` runs the lints, the unit tests and a NixOS VM test with real nested Firecracker VMs. This host supports nested virtualization.
-- The NixOS test covers: start, stop, restart from the disks, delete, a killed client, a killed service, another user who is refused, user IDs that differ between VMs, and the refused requests.
+- The NixOS test covers: start, stop, restart from the disks, delete, a killed client, a killed service, another user who is refused, user IDs that differ between VMs, the refused requests, hostile image directories, and an image import while the service runs.
 - Code follows `docs/coding.md`. Documentation uses short, simple sentences.
 - Never run anything as root on this host, and never install the module on it. Root is used only inside the NixOS test VM.
 
