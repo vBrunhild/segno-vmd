@@ -1,4 +1,4 @@
-//! The stages of a start. Each step consumes the stage before it, so no step can be left out.
+//! Each step consumes the stage before it, so no step can be left out.
 
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
@@ -72,7 +72,7 @@ impl<'a> LaunchedVm<'a> {
             .map_err(StartError::Connect)?;
 
         match self.plan.mode {
-            StartMode::Restore(_) => api.send(&vigil, &ApiRequest::LoadSnapshot)?,
+            StartMode::Restore(_) => api.send(&vigil, &ApiRequest::LoadPausedSnapshot)?,
             StartMode::Boot => configure(&mut api, &vigil, self.plan.image)?,
         }
 
@@ -158,7 +158,6 @@ impl ReachableVm<'_> {
     }
 }
 
-/// The VM stops when this is dropped.
 pub struct RunningVm {
     vm: VmGuard,
     process: OwnedFd,

@@ -1,5 +1,3 @@
-//! The write disks of the VMs on persistent storage.
-//!
 //! `<state>/vms/<vm>/` is the only record that a VM was started.
 
 use std::fmt;
@@ -19,8 +17,7 @@ use crate::names::{DiskName, VmId};
 use crate::registry::{DeletionClaim, Reservation};
 use crate::wait::{CopyEvent, exit_or_close};
 
-/// The directory with the disks of all VMs. A VM ID cannot start with `.`,
-/// so the names of unfinished directories never collide with a VM.
+/// A VM ID cannot start with `.`, so the names of unfinished directories never collide with a VM.
 #[derive(Clone)]
 pub struct DiskStore {
     vms: PathBuf,
@@ -228,7 +225,7 @@ fn stop_copy(child: &mut Child, template: &Path) {
 
     if let Err(error) = stopped {
         Event::CopyStopFailed {
-            template,
+            template: template.display().to_string(),
             reason: error.to_string(),
         }
         .write();
@@ -267,7 +264,6 @@ fn discard(store: &DiskStore, vm: &VmId) -> Result<(), PathError> {
     remove_tree(&trash)
 }
 
-/// Removes what an earlier service left half done.
 pub fn remove_leftovers(store: &DiskStore) -> Result<(), PathError> {
     let failed = |error| PathError::new(&store.vms, error);
 
@@ -359,7 +355,6 @@ mod tests {
 
     const DISK_SIZE: usize = 4 * 1024 * 1024;
 
-    /// A disk store in a temporary directory, and a client that stays connected.
     struct Fixture {
         state: PathBuf,
         store: DiskStore,
@@ -370,13 +365,13 @@ mod tests {
     }
 
     impl Fixture {
-        /// The template has data at its start and zeros after it.
         fn new(label: &str) -> Self {
             let state =
                 std::env::temp_dir().join(format!("segno-vmd-{label}-{}", std::process::id()));
             fs::create_dir_all(state.join("vms")).unwrap();
 
             let template = state.join("template");
+            // The zeros must become a hole in the copy.
             let mut content = vec![0; DISK_SIZE];
             content[..4].copy_from_slice(b"data");
             fs::write(&template, content).unwrap();

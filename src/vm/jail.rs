@@ -1,5 +1,3 @@
-//! The jail of one VM: its mounts and the paths inside it.
-
 use std::fs::{self, File, Permissions};
 use std::io;
 use std::os::unix::fs::{FileTypeExt, PermissionsExt, chown, lchown};
@@ -9,7 +7,7 @@ use rustix::io::Errno;
 use rustix::mount::{MountFlags, UnmountFlags, mount, mount_bind, mount_remount, unmount};
 
 use crate::config::{Image, Snapshot};
-use crate::host::{HostPaths, PathError, at, ignore_missing};
+use crate::host::{HostPaths, PathError, ignore_missing};
 use crate::names::VmId;
 use crate::users::{ClientUserId, Slot, VmUserId};
 
@@ -29,8 +27,7 @@ const VSOCK: &str = "/vsock";
 const VSOCK_SOCKET_NAME: &str = "vsock.sock";
 
 pub struct Jail {
-    /// The tmpfs that contains the jail root.
-    directory: PathBuf,
+    tmpfs: PathBuf,
     vsock_directory: PathBuf,
     user: VmUserId,
 }
@@ -39,7 +36,7 @@ impl Jail {
     pub fn new(paths: &HostPaths, vm: &VmId, slot: Slot) -> Self {
         Self {
             // The jailer uses the name of its executable and its ID.
-            directory: paths.jails().join("firecracker").join(slot.to_string()),
+            tmpfs: paths.jails().join("firecracker").join(slot.to_string()),
             vsock_directory: paths.vsocks().join(vm),
             user: slot.user_id(),
         }
@@ -67,17 +64,15 @@ impl Jail {
     }
 
     fn mount_root(&self) -> Result<(), PathError> {
-        create_directory(&self.directory, 0o700)?;
-        at(
-            &self.directory,
-            mount(
-                "tmpfs",
-                &self.directory,
-                "tmpfs",
-                MountFlags::NOSUID,
-                c"size=32m,mode=0700",
-            ),
-        )?;
+        create_directory(&self.tmpfs, 0o700)?;
+        mount(
+            "tmpfs",
+            &self.tmpfs,
+            "tmpfs",
+            MountFlags::NOSUID,
+            c"size=32m,mode=0700",
+        )
+        .map_err(|error| PathError::new(&self.tmpfs, error))?;
 
         create_directory(&self.root(), 0o755)?;
         for directory in [DISKS, VSOCK, SNAPSHOT] {
@@ -89,20 +84,18 @@ impl Jail {
 
     fn bind_writable(&self, source: &Path, target: &Path) -> Result<(), PathError> {
         let user = Some(self.user.as_raw());
-        at(source, chown(source, user, user))?;
+        chown(source, user, user).map_err(|error| PathError::new(source, error))?;
 
         bind_file(source, target)
     }
 
     fn bind_vsock(&self) -> Result<(), PathError> {
         create_directory(&self.vsock_directory, 0o770)?;
-        at(
-            &self.vsock_directory,
-            chown(&self.vsock_directory, Some(0), Some(self.user.as_raw())),
-        )?;
+        chown(&self.vsock_directory, Some(0), Some(self.user.as_raw()))
+            .map_err(|error| PathError::new(&self.vsock_directory, error))?;
 
         let target = self.on_host(VSOCK);
-        at(&target, mount_bind(&self.vsock_directory, &target))
+        mount_bind(&self.vsock_directory, &target).map_err(|error| PathError::new(&target, error))
     }
 
     pub fn api_socket(&self) -> PathBuf {
@@ -113,63 +106,53 @@ impl Jail {
         self.vsock_directory.join(VSOCK_SOCKET_NAME)
     }
 
-    /// Lets the configured user connect to the vsock socket and create the
-    /// `<path>_<port>` sockets. The VM user can only reach what is there.
     pub fn hand_vsock_to(&self, client: ClientUserId) -> Result<(), PathError> {
         let client = Some(client.as_raw());
         let socket = self.vsock_socket();
-        let facts = at(&socket, fs::symlink_metadata(&socket))?;
+        let facts =
+            fs::symlink_metadata(&socket).map_err(|error| PathError::new(&socket, error))?;
 
         // The VM user can write in the directory, so it can be another kind of file.
         if !facts.file_type().is_socket() {
             return Err(PathError::new(&socket, io::Error::other("not a socket")));
         }
-        at(&socket, lchown(&socket, client, None))?;
+        lchown(&socket, client, None).map_err(|error| PathError::new(&socket, error))?;
 
+        // The client adds `<path>_<port>` sockets here. The VM user may reach them, not add one.
         // The mode first: after the change of the owner it needs CAP_FOWNER.
-        at(
-            &self.vsock_directory,
-            fs::set_permissions(&self.vsock_directory, Permissions::from_mode(0o710)),
-        )?;
-        at(
-            &self.vsock_directory,
-            chown(&self.vsock_directory, client, None),
-        )
+        fs::set_permissions(&self.vsock_directory, Permissions::from_mode(0o710))
+            .map_err(|error| PathError::new(&self.vsock_directory, error))?;
+        chown(&self.vsock_directory, client, None)
+            .map_err(|error| PathError::new(&self.vsock_directory, error))
     }
 
-    /// Also unmounts everything that is mounted in the jail.
     pub fn unmount(&self) -> Result<(), PathError> {
-        match unmount(&self.directory, UnmountFlags::DETACH) {
+        // DETACH also unmounts what is mounted below the tmpfs.
+        match unmount(&self.tmpfs, UnmountFlags::DETACH) {
             // INVAL: nothing is mounted there.
             Ok(()) | Err(Errno::INVAL | Errno::NOENT) => Ok(()),
-            Err(error) => Err(PathError::new(&self.directory, error.into())),
+            Err(error) => Err(PathError::new(&self.tmpfs, error)),
         }
     }
 
     /// The client must not add a socket during the removal, or the removal fails.
     pub fn take_back_vsock(&self) -> Result<(), PathError> {
-        at(
-            &self.vsock_directory,
-            ignore_missing(chown(&self.vsock_directory, Some(0), None)),
-        )
+        ignore_missing(chown(&self.vsock_directory, Some(0), None))
+            .map_err(|error| PathError::new(&self.vsock_directory, error))
     }
 
     pub fn remove_vsock(&self) -> Result<(), PathError> {
-        at(
-            &self.vsock_directory,
-            ignore_missing(fs::remove_dir_all(&self.vsock_directory)),
-        )
+        ignore_missing(fs::remove_dir_all(&self.vsock_directory))
+            .map_err(|error| PathError::new(&self.vsock_directory, error))
     }
 
     pub fn remove_directory(&self) -> Result<(), PathError> {
-        at(
-            &self.directory,
-            ignore_missing(fs::remove_dir(&self.directory)),
-        )
+        ignore_missing(fs::remove_dir(&self.tmpfs))
+            .map_err(|error| PathError::new(&self.tmpfs, error))
     }
 
     fn root(&self) -> PathBuf {
-        self.directory.join("root")
+        self.tmpfs.join("root")
     }
 
     fn on_host(&self, path_in_jail: &str) -> PathBuf {
@@ -179,19 +162,17 @@ impl Jail {
 }
 
 fn create_directory(path: &Path, mode: u32) -> Result<(), PathError> {
-    at(path, fs::create_dir(path))?;
+    fs::create_dir(path).map_err(|error| PathError::new(path, error))?;
 
     // Not at the creation, because the umask changes that mode.
-    at(
-        path,
-        fs::set_permissions(path, Permissions::from_mode(mode)),
-    )
+    fs::set_permissions(path, Permissions::from_mode(mode))
+        .map_err(|error| PathError::new(path, error))
 }
 
 fn bind_file(source: &Path, target: &Path) -> Result<(), PathError> {
-    at(target, File::create_new(target))?;
+    File::create_new(target).map_err(|error| PathError::new(target, error))?;
 
-    at(source, mount_bind(source, target))
+    mount_bind(source, target).map_err(|error| PathError::new(source, error))
 }
 
 fn bind_read_only(source: &Path, target: &Path) -> Result<(), PathError> {
@@ -203,7 +184,8 @@ fn bind_read_only(source: &Path, target: &Path) -> Result<(), PathError> {
         | MountFlags::NOSUID
         | MountFlags::NODEV
         | MountFlags::NOEXEC;
-    at(target, mount_remount(target, flags, ""))
+
+    mount_remount(target, flags, "").map_err(|error| PathError::new(target, error))
 }
 
 #[cfg(test)]

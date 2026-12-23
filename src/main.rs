@@ -1,4 +1,4 @@
-//! `segno-vmd` starts Firecracker VMs for the Segno worker. It runs as root.
+//! This service runs as root and takes requests from a normal user.
 
 mod config;
 mod connection;
@@ -23,14 +23,16 @@ use std::time::Duration;
 
 use crate::config::ConfigError;
 use crate::connection::Environment;
-use crate::host::{CgroupError, CgroupParent, HostPaths, PathError, at};
+use crate::host::{CgroupError, CgroupParent, HostPaths, PathError};
 use crate::log::Event;
 use crate::registry::Registry;
 use crate::vm::VmHost;
 use crate::vm::disks::{self, DiskStore};
 
-/// Without open file descriptors or threads left, each accept fails at once.
+/// Without free file descriptors, each accept fails at once and the loop would use a full CPU.
+/// Without free threads, the delay slows a client that reconnects.
 const ACCEPT_RETRY: Duration = Duration::from_secs(1);
+const START_LIMIT: Duration = Duration::from_secs(60);
 
 fn main() -> ExitCode {
     match run() {
@@ -53,8 +55,11 @@ fn run() -> Result<(), ServiceError> {
 
     // Nothing on the host changes before the configuration is valid.
     let config = config::load(Path::new(&config_file), Path::new("/etc/passwd"))?;
-    let own_cgroup = Path::new("/proc/self/cgroup");
-    let cgroup_parent = CgroupParent::parse(&at(own_cgroup, fs::read_to_string(own_cgroup))?)?;
+
+    let cgroup_file = Path::new("/proc/self/cgroup");
+    let own_cgroup =
+        fs::read_to_string(cgroup_file).map_err(|error| PathError::new(cgroup_file, error))?;
+    let cgroup_parent = CgroupParent::parse(&own_cgroup)?;
 
     let paths = HostPaths {
         run: "/run/segno-vmd".into(),
@@ -73,6 +78,7 @@ fn run() -> Result<(), ServiceError> {
             paths,
             cgroup_parent,
             disks,
+            start_limit: START_LIMIT,
         },
     });
 

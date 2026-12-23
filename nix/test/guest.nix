@@ -1,4 +1,3 @@
-# A very small guest: a kernel, an initrd with busybox and socat, and two ext4 disks.
 {pkgs}: let
   inherit (pkgs) busybox socat;
   kernel = pkgs.linuxPackages.kernel;
@@ -9,7 +8,6 @@
     rootModules = ["virtio_mmio" "virtio_blk" "vmw_vsock_virtio_transport" "ext4"];
   };
 
-  # The tests send shell commands to port 52.
   init = pkgs.writeScript "init" ''
     #!${busybox}/bin/sh
     export PATH=${busybox}/bin:${socat}/bin
@@ -41,7 +39,6 @@
     ];
   };
 
-  # An ext4 file system with one file that contains the name of the disk.
   disk = name:
     pkgs.runCommand "${name}.ext4" {nativeBuildInputs = [pkgs.e2fsprogs];} ''
       mkdir root

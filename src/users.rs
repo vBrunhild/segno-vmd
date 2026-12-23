@@ -1,5 +1,3 @@
-//! The user who may connect, and the users that the VMs run as.
-
 use std::fmt;
 
 use serde::Serialize;
@@ -10,7 +8,7 @@ const LAST_VM_USER_ID: u32 = 0x7FFD_FFFF;
 
 const _: () = assert!(FIRST_VM_USER_ID + (u16::MAX as u32) <= LAST_VM_USER_ID);
 
-/// The configured user. Never root and never a VM user.
+/// Never a VM user, or an escaped guest could control all VMs.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct ClientUserId(u32);
 
@@ -45,6 +43,8 @@ fn user_id_in_line(line: &str, name: &str) -> Option<u32> {
     }
 
     let _password = fields.next();
+
+    // The C library also skips a line with a bad ID.
     fields.next()?.parse().ok()
 }
 
@@ -65,7 +65,6 @@ impl fmt::Display for RefusedUser {
     }
 }
 
-/// The number of a VM. It decides the user, the jail and the cgroup of the VM.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Serialize)]
 pub struct Slot(u16);
 
@@ -85,7 +84,7 @@ impl fmt::Display for Slot {
     }
 }
 
-/// The user ID and the group ID of one VM.
+/// The group of the VM has the same ID.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct VmUserId(u32);
 

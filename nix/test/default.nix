@@ -43,7 +43,7 @@ pkgs.testers.runNixOSTest {
     virtualisation = {
       memorySize = 3072;
       cores = 2;
-      # For the snapshot and the bad copies of the image files.
+      # For the snapshot, the bad copies of the image files and the disk of the image `large`.
       diskSize = 4096;
     };
 

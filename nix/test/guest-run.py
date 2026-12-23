@@ -1,15 +1,11 @@
-"""Runs one shell command in a VM, over the vsock socket of the VM.
-
-Usage: guest-run <vsock path> <command>
-"""
+"""Usage: guest-run <vsock path> <command>"""
 
 import socket
 import sys
 import time
 
 
-def connect(path):
-    """Waits until the guest listens on port 52."""
+def connect_when_listening(path):
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
         stream = socket.socket(socket.AF_UNIX)
@@ -34,7 +30,7 @@ def connect(path):
 
 def main():
     path, command = sys.argv[1:]
-    with connect(path) as stream:
+    with connect_when_listening(path) as stream:
         stream.sendall(f"{command}\nexit\n".encode())
         try:
             while chunk := stream.recv(4096):

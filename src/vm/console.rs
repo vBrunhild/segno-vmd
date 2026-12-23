@@ -1,5 +1,3 @@
-//! The end of the console output of a VM.
-
 use std::collections::VecDeque;
 use std::io::{ErrorKind, PipeReader, Read};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -29,7 +27,6 @@ impl ConsoleTail {
 }
 
 /// The thread always reads, or a chatty guest would block Firecracker.
-/// It ends when every writer of the pipe is gone.
 pub fn drain(mut reader: PipeReader, tail: ConsoleTail) -> JoinHandle<()> {
     thread::spawn(move || {
         let mut chunk = [0; 4096];
@@ -39,6 +36,7 @@ pub fn drain(mut reader: PipeReader, tail: ConsoleTail) -> JoinHandle<()> {
                 Ok(0) => return,
                 Ok(count) => tail.push(&chunk[..count]),
                 Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                // The console only helps to explain a failure, so a read error does not fail the VM.
                 Err(_) => return,
             }
         }

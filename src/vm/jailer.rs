@@ -1,5 +1,3 @@
-//! The process of one VM and its cgroup. The jailer sets the limits and becomes Firecracker.
-
 use std::ffi::OsString;
 use std::fs;
 use std::io;
@@ -13,14 +11,13 @@ use rustix::process::{Pid, PidfdFlags, pidfd_open};
 
 use crate::config::trusted_file::{FirecrackerBinary, RootOwnedFile};
 use crate::config::{CpuCount, MemoryMib};
-use crate::host::{CgroupParent, HostPaths, PathError, at, ignore_missing};
+use crate::host::{CgroupParent, HostPaths, PathError, ignore_missing};
 use crate::users::Slot;
 
 use super::console::{self, ConsoleTail};
 use super::jail::API_SOCKET;
 
-/// The memory of the VMM process on top of the memory of the guest.
-const VMM_MEMORY_MIB: u64 = 128;
+const VMM_OVERHEAD_MIB: u64 = 128;
 /// Firecracker has one thread for each CPU and a few more.
 const VMM_THREADS: u32 = 8;
 const CPU_PERIOD_MICROSECONDS: u32 = 100_000;
@@ -81,13 +78,14 @@ impl Limits {
         let cpus = u32::from(cpus.get());
 
         Self {
-            memory_bytes: (u64::from(memory.get()) + VMM_MEMORY_MIB) * 1024 * 1024,
+            memory_bytes: (u64::from(memory.get()) + VMM_OVERHEAD_MIB) * 1024 * 1024,
             cpu_quota: cpus * CPU_PERIOD_MICROSECONDS,
             processes: cpus + VMM_THREADS,
         }
     }
 }
 
+/// The jailer executes Firecracker in its own process, so this is also the process of the VM.
 pub struct JailerProcess {
     child: Child,
     console: JoinHandle<()>,
@@ -96,21 +94,21 @@ pub struct JailerProcess {
 impl JailerProcess {
     pub fn spawn(settings: &JailerSettings<'_>, console: ConsoleTail) -> Result<Self, PathError> {
         let jailer = settings.jailer.path();
-        let (reader, writer) = at(jailer, io::pipe())?;
-        let error_writer = at(jailer, writer.try_clone())?;
+        let (reader, writer) = io::pipe().map_err(|error| PathError::new(jailer, error))?;
+        let error_writer = writer
+            .try_clone()
+            .map_err(|error| PathError::new(jailer, error))?;
 
-        // The command holds the write end of the pipe. It is dropped here, or the console
-        // would never end.
-        let child = at(
-            jailer,
-            Command::new(jailer)
-                .args(settings.arguments())
-                .env_clear()
-                .stdin(Stdio::null())
-                .stdout(writer)
-                .stderr(error_writer)
-                .spawn(),
-        )?;
+        // The command holds the write end of the pipe.
+        // It is dropped here, or the console would never end.
+        let child = Command::new(jailer)
+            .args(settings.arguments())
+            .env_clear()
+            .stdin(Stdio::null())
+            .stdout(writer)
+            .stderr(error_writer)
+            .spawn()
+            .map_err(|error| PathError::new(jailer, error))?;
 
         Ok(Self {
             child,
@@ -155,7 +153,7 @@ impl Cgroup {
     pub fn kill(&self) -> Result<(), PathError> {
         let file = self.directory.join("cgroup.kill");
 
-        at(&file, ignore_missing(fs::write(&file, "1")))
+        ignore_missing(fs::write(&file, "1")).map_err(|error| PathError::new(&file, error))
     }
 
     /// A cgroup stays busy for a moment after its processes die.
@@ -169,7 +167,9 @@ impl Cgroup {
                 {
                     thread::sleep(Duration::from_millis(10));
                 }
-                result => return at(&self.directory, result),
+                result => {
+                    return result.map_err(|error| PathError::new(&self.directory, error));
+                }
             }
         }
     }

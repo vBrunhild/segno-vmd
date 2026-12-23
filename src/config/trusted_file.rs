@@ -1,12 +1,10 @@
-//! Files that only root could change when the service checked them.
-
 use std::fmt;
 use std::fs::{self, Metadata};
 use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-/// The canonical path of the file. Root can still change the file after the check.
+/// Root can still change the file after the check.
 #[derive(Debug)]
 pub struct RootOwnedFile(PathBuf);
 
@@ -22,7 +20,6 @@ impl RootOwnedFile {
     }
 }
 
-/// VM users can read this file.
 #[derive(Debug)]
 pub struct VmReadableFile(RootOwnedFile);
 

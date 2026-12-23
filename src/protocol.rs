@@ -1,5 +1,3 @@
-//! Requests and responses of the request socket.
-
 pub mod lines;
 
 use std::fmt;
@@ -19,22 +17,44 @@ pub enum Request {
     Delete { vm: VmId },
 }
 
-pub fn parse_request(line: &[u8]) -> Result<Request, InvalidRequest> {
-    let text = std::str::from_utf8(line).map_err(InvalidRequest::NotUtf8)?;
+pub fn parse_request(line: &[u8]) -> Result<Request, MalformedRequest> {
+    let text = std::str::from_utf8(line).map_err(MalformedRequest::NotUtf8)?;
 
     // serde also accepts the array form of a tagged enum.
     if !text.trim_ascii_start().starts_with('{') {
-        return Err(InvalidRequest::NotAnObject);
+        return Err(MalformedRequest::NotAnObject);
     }
 
-    serde_json::from_str(text).map_err(InvalidRequest::Json)
+    serde_json::from_str(text).map_err(MalformedRequest::Json)
+}
+
+#[derive(Debug)]
+pub enum MalformedRequest {
+    NotUtf8(Utf8Error),
+    NotAnObject,
+    Json(serde_json::Error),
+}
+
+impl fmt::Display for MalformedRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotUtf8(error) => error.fmt(formatter),
+            Self::NotAnObject => formatter.write_str("a request is a JSON object"),
+            Self::Json(error) => error.fmt(formatter),
+        }
+    }
+}
+
+impl From<MalformedRequest> for RequestError {
+    fn from(error: MalformedRequest) -> Self {
+        Self::InvalidRequest {
+            reason: error.to_string(),
+        }
+    }
 }
 
 #[derive(Debug)]
 pub enum InvalidRequest {
-    NotUtf8(Utf8Error),
-    NotAnObject,
-    Json(serde_json::Error),
     LineTooLong,
     VmAlreadyOnConnection,
 }
@@ -42,9 +62,6 @@ pub enum InvalidRequest {
 impl fmt::Display for InvalidRequest {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::NotUtf8(error) => error.fmt(formatter),
-            Self::NotAnObject => formatter.write_str("a request is a JSON object"),
-            Self::Json(error) => error.fmt(formatter),
             Self::LineTooLong => formatter.write_str("the line is too long"),
             Self::VmAlreadyOnConnection => {
                 formatter.write_str("the connection already has a running VM")
@@ -90,7 +107,6 @@ struct Reply<'a> {
 }
 
 impl Response {
-    /// The line ends with `\n`.
     pub fn to_line(&self) -> String {
         let done = Reply {
             ok: true,

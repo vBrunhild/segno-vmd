@@ -1,5 +1,3 @@
-//! The configuration file of the `NixOS` module.
-
 pub mod trusted_file;
 
 use std::collections::{BTreeMap, BTreeSet};

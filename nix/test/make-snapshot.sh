@@ -1,5 +1,4 @@
-# Makes the snapshot of the image `warm` with one jailed Firecracker.
-# The paths in the jail are the same as in the service.
+# The snapshot contains the paths in the jail, so they are the same as in the service.
 #
 # Usage: unshare --mount make-snapshot <config.json>
 

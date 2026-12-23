@@ -1,5 +1,3 @@
-//! The directories of the service on the host.
-
 use std::fmt;
 use std::fs::{self, Permissions};
 use std::io;
@@ -10,9 +8,7 @@ use std::path::{Path, PathBuf};
 use crate::users::ClientUserId;
 
 pub struct HostPaths {
-    /// Holds the request socket, the vsock sockets and the jails.
     pub run: PathBuf,
-    /// Holds the write disks of the VMs.
     pub state: PathBuf,
     pub cgroups: PathBuf,
 }
@@ -35,16 +31,25 @@ impl HostPaths {
     }
 }
 
-/// Removes the sockets and the jails that an earlier service left.
 pub fn listen(paths: &HostPaths, client: ClientUserId) -> Result<UnixListener, PathError> {
-    let socket = paths.request_socket();
+    remove_leftovers(paths)?;
+    create_directories(paths)?;
 
+    bind_for_client(&paths.request_socket(), client)
+}
+
+fn remove_leftovers(paths: &HostPaths) -> Result<(), PathError> {
     // The mounts of an earlier service went away with its mount namespace.
     for directory in [paths.vsocks(), paths.jails()] {
-        at(&directory, ignore_missing(fs::remove_dir_all(&directory)))?;
+        ignore_missing(fs::remove_dir_all(&directory))
+            .map_err(|error| PathError::new(&directory, error))?;
     }
-    at(&socket, ignore_missing(fs::remove_file(&socket)))?;
 
+    let socket = paths.request_socket();
+    ignore_missing(fs::remove_file(&socket)).map_err(|error| PathError::new(&socket, error))
+}
+
+fn create_directories(paths: &HostPaths) -> Result<(), PathError> {
     let directories = [
         (paths.run.clone(), 0o755),
         (paths.vsocks(), 0o755),
@@ -53,28 +58,27 @@ pub fn listen(paths: &HostPaths, client: ClientUserId) -> Result<UnixListener, P
         (paths.disks(), 0o700),
     ];
     for (directory, mode) in directories {
-        at(&directory, fs::create_dir_all(&directory))?;
-        at(
-            &directory,
-            fs::set_permissions(&directory, Permissions::from_mode(mode)),
-        )?;
+        fs::create_dir_all(&directory).map_err(|error| PathError::new(&directory, error))?;
+        fs::set_permissions(&directory, Permissions::from_mode(mode))
+            .map_err(|error| PathError::new(&directory, error))?;
     }
 
-    let listener = at(&socket, UnixListener::bind(&socket))?;
+    Ok(())
+}
+
+fn bind_for_client(socket: &Path, client: ClientUserId) -> Result<UnixListener, PathError> {
+    let listener = UnixListener::bind(socket).map_err(|error| PathError::new(socket, error))?;
 
     // The mode first: after the change of the owner it needs CAP_FOWNER.
-    at(
-        &socket,
-        fs::set_permissions(&socket, Permissions::from_mode(0o600)),
-    )?;
-    at(&socket, chown(&socket, Some(client.as_raw()), None))?;
+    fs::set_permissions(socket, Permissions::from_mode(0o600))
+        .map_err(|error| PathError::new(socket, error))?;
+    chown(socket, Some(client.as_raw()), None).map_err(|error| PathError::new(socket, error))?;
 
     Ok(listener)
 }
 
-/// The cgroup that holds the cgroups of the VMs, relative to the cgroup root.
-/// It is next to the cgroup of the service, which systemd puts into `supervisor`
-/// (`DelegateSubgroup`).
+/// systemd puts the service into the cgroup `supervisor` (`DelegateSubgroup`), because
+/// a cgroup with processes cannot pass limits to its children. The VMs go next to it.
 #[derive(PartialEq, Eq, Debug)]
 pub struct CgroupParent(String);
 
@@ -118,11 +122,15 @@ pub struct PathError {
 }
 
 impl PathError {
-    pub fn new(path: &Path, error: io::Error) -> Self {
+    pub fn new(path: &Path, error: impl Into<io::Error>) -> Self {
         Self {
             path: path.to_path_buf(),
-            error,
+            error: error.into(),
         }
+    }
+
+    pub const fn io_error(&self) -> &io::Error {
+        &self.error
     }
 }
 
@@ -130,10 +138,6 @@ impl fmt::Display for PathError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(formatter, "{}: {}", self.path.display(), self.error)
     }
-}
-
-pub fn at<T, E: Into<io::Error>>(path: &Path, result: Result<T, E>) -> Result<T, PathError> {
-    result.map_err(|error| PathError::new(path, error.into()))
 }
 
 pub fn ignore_missing(result: io::Result<()>) -> io::Result<()> {

@@ -1,5 +1,3 @@
-//! One connection of the request socket. It keeps its VM alive.
-
 use std::io::{self, Write};
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
@@ -19,7 +17,6 @@ pub struct Environment {
     pub registry: Arc<Registry>,
 }
 
-/// Returns when the connection ends. The VM of the connection stops then.
 pub fn serve(environment: &Environment, stream: &UnixStream) {
     let mut connection = Connection {
         environment,
@@ -40,6 +37,7 @@ struct Connection<'a> {
     environment: &'a Environment,
     stream: &'a UnixStream,
     lines: LineReader<&'a UnixStream>,
+    /// Ends with the connection, so a dead worker leaves no VM behind.
     running: Option<RunningVm>,
 }
 
@@ -51,7 +49,7 @@ impl Connection<'_> {
                     let response = self.answer(&line).unwrap_or_else(Response::Error);
                     self.send(&response)?;
                 }
-                // The rest of the line is still in the socket, so no request can follow.
+                // The service does not search for the start of the next line, so the connection ends.
                 Line::TooLong => {
                     return self.send(&Response::Error(InvalidRequest::LineTooLong.into()));
                 }
@@ -143,7 +141,7 @@ impl Connection<'_> {
 
         disks::delete(&self.environment.host.disks, &claim).map_err(|error| {
             RequestError::Internal {
-                reason: format!("delete of {vm}: {error}"),
+                reason: format!("delete of {vm}: {}", error.io_error()),
             }
         })?;
 

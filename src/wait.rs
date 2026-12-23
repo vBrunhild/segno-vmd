@@ -1,5 +1,3 @@
-//! Everything that the service waits for.
-
 use std::fmt;
 use std::io;
 use std::os::fd::BorrowedFd;
@@ -42,7 +40,6 @@ pub fn exit_or_close(process: BorrowedFd<'_>, client: BorrowedFd<'_>) -> io::Res
     })
 }
 
-/// Ends every wait during a start when the start has no more purpose.
 pub struct Vigil<'a> {
     pub process: BorrowedFd<'a>,
     pub client: BorrowedFd<'a>,
@@ -117,7 +114,6 @@ fn closed(fd: BorrowedFd<'_>) -> PollFd<'_> {
     PollFd::from_borrowed_fd(fd, PollFlags::RDHUP)
 }
 
-/// Tells for each entry if it happened. All are `false` after the deadline.
 fn poll_until<const COUNT: usize>(
     mut fds: [PollFd<'_>; COUNT],
     deadline: Option<Instant>,
@@ -153,7 +149,6 @@ mod tests {
 
     use super::*;
 
-    /// Kills its process at the end of the test.
     struct Process {
         child: Child,
         pidfd: OwnedFd,
@@ -212,6 +207,19 @@ mod tests {
         let (client, _peer) = UnixStream::pair().unwrap();
 
         assert!(vigil(&process, &client, LONG).pause(SHORT).is_ok());
+    }
+
+    #[test]
+    fn a_vigil_ignores_input_of_the_client() {
+        let process = Process::sleep("10");
+        let (client, mut client_peer) = UnixStream::pair().unwrap();
+        let (socket, mut writer) = UnixStream::pair().unwrap();
+        client_peer.write_all(b"x").unwrap();
+        writer.write_all(b"x").unwrap();
+        let vigil = vigil(&process, &client, LONG);
+
+        assert!(vigil.until_readable(socket.as_fd()).is_ok());
+        assert!(vigil.pause(SHORT).is_ok());
     }
 
     #[test]

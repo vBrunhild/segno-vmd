@@ -1,5 +1,3 @@
-//! Names that are safe as a path component.
-
 use std::fmt;
 use std::path::Path;
 
@@ -29,8 +27,8 @@ impl fmt::Display for ImageName {
     }
 }
 
-/// `[A-Za-z0-9][A-Za-z0-9-]{0,63}`. The limit keeps the vsock paths short enough
-/// for a Unix socket.
+/// A VM ID becomes a path component, so it has no `/` and no `.`.
+/// The limit keeps the vsock paths short enough for a Unix socket.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Deserialize, Serialize)]
 #[serde(try_from = "String")]
 struct HyphenatedName(String);
@@ -53,7 +51,7 @@ impl TryFrom<String> for HyphenatedName {
     }
 }
 
-/// `[A-Za-z0-9_]{1,64}`, because Firecracker drive IDs allow no `-`.
+/// Firecracker drive IDs allow no `-`.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug, Deserialize)]
 #[serde(try_from = "String")]
 pub struct DiskName(String);

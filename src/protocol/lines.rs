@@ -1,8 +1,6 @@
-//! Splits the input of the request socket into lines.
-
 use std::io::{self, Read};
 
-/// The longest accepted request line, without `\n`.
+/// Without the `\n`.
 pub const MAX_LINE: usize = 4096;
 
 #[derive(PartialEq, Eq, Debug)]
@@ -63,7 +61,6 @@ impl<R: Read> LineReader<R> {
 mod tests {
     use super::*;
 
-    /// Gives one chunk per read and counts the reads.
     struct Chunks {
         chunks: Vec<Vec<u8>>,
         reads: usize,

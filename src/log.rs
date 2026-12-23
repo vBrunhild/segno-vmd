@@ -1,9 +1,6 @@
-//! Log events. Each one is a JSON object on its own line of stderr.
-//!
 //! An event never contains guest output or the text of a request.
 
 use std::io::{self, Write};
-use std::path::Path;
 
 use serde::Serialize;
 
@@ -26,7 +23,6 @@ pub enum Event<'a> {
         vm: &'a VmId,
         reason: String,
     },
-    /// The slot and the VM ID stay reserved until the service restarts.
     TeardownFailed {
         vm: &'a VmId,
         slot: Slot,
@@ -37,7 +33,7 @@ pub enum Event<'a> {
         reason: String,
     },
     CopyStopFailed {
-        template: &'a Path,
+        template: String,
         reason: String,
     },
 }
@@ -50,7 +46,7 @@ impl Event<'_> {
     }
 
     fn to_line(&self) -> String {
-        // Cannot fail: the only path comes from the JSON configuration, so it is UTF-8.
+        // Cannot fail: an event has only strings and numbers.
         let mut line = serde_json::to_string(self).expect("an event is valid JSON");
         line.push('\n');
         line
@@ -105,7 +101,7 @@ mod tests {
             ),
             (
                 Event::CopyStopFailed {
-                    template: Path::new("/images/data"),
+                    template: "/images/data".to_owned(),
                     reason: reason(),
                 },
                 r#"{"event":"copy_stop_failed","template":"/images/data","reason":"a\n\"b\""}"#,

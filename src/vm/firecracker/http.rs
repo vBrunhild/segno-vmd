@@ -1,5 +1,3 @@
-//! HTTP over the API socket, with one keep-alive connection.
-
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::os::fd::AsFd;
@@ -17,7 +15,6 @@ pub struct HttpConnection {
 
 #[derive(Debug)]
 pub enum ApiError {
-    /// The `fault_message` of Firecracker.
     Refused(String),
     Interrupted(Interruption),
     Io(io::Error),
@@ -46,8 +43,7 @@ impl From<Interruption> for ApiError {
 }
 
 impl HttpConnection {
-    /// Retries until Firecracker listens on `socket`.
-    pub fn open(socket: &Path, vigil: &Vigil<'_>) -> Result<Self, ApiError> {
+    pub fn open_when_listening(socket: &Path, vigil: &Vigil<'_>) -> Result<Self, ApiError> {
         loop {
             match UnixStream::connect(socket) {
                 Ok(stream) => return Ok(Self { stream }),
@@ -99,6 +95,7 @@ impl HttpConnection {
             return Ok(());
         }
 
+        // A body of another form is reported as it is.
         let fault = serde_json::from_slice::<serde_json::Value>(&body)
             .ok()
             .and_then(|body| Some(body.get("fault_message")?.as_str()?.to_owned()));
@@ -165,8 +162,7 @@ mod tests {
 
     use super::*;
 
-    /// Sends one request to a peer that answers with `chunks`.
-    fn exchange(chunks: &'static [&[u8]]) -> Result<(), ApiError> {
+    fn request_answered_with(chunks: &'static [&[u8]]) -> Result<(), ApiError> {
         let (stream, mut peer) = UnixStream::pair().unwrap();
         // Nothing is ever written to these, so they never wake the wait.
         let (child, _child_peer) = UnixStream::pair().unwrap();
@@ -197,26 +193,27 @@ mod tests {
 
     #[test]
     fn success_statuses_are_accepted() {
-        exchange(&[b"HTTP/1.1 204 \r\nServer: Firecracker API\r\n\r\n"]).unwrap();
-        exchange(&[b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}"]).unwrap();
+        request_answered_with(&[b"HTTP/1.1 204 \r\nServer: Firecracker API\r\n\r\n"]).unwrap();
+        request_answered_with(&[b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}"]).unwrap();
     }
 
     #[test]
     fn a_split_response_is_joined() {
-        exchange(&[b"HTTP/1.1 2", b"04 \r\n", b"\r\n"]).unwrap();
-        exchange(&[b"HTTP/1.1 200 \r\nContent-Length: 4\r\n\r\n{", b"  }"]).unwrap();
+        request_answered_with(&[b"HTTP/1.1 2", b"04 \r\n", b"\r\n"]).unwrap();
+        request_answered_with(&[b"HTTP/1.1 200 \r\nContent-Length: 4\r\n\r\n{", b"  }"]).unwrap();
     }
 
     #[test]
     fn the_fault_message_is_the_error() {
-        let result =
-            exchange(&[b"HTTP/1.1 400 \r\nContent-Length: 22\r\n\r\n{\"fault_message\":\"no\"}"]);
+        let result = request_answered_with(&[
+            b"HTTP/1.1 400 \r\nContent-Length: 22\r\n\r\n{\"fault_message\":\"no\"}",
+        ]);
         assert!(matches!(result, Err(ApiError::Refused(message)) if message == "no"));
     }
 
     #[test]
     fn a_large_response_is_refused() {
-        let declared = exchange(&[b"HTTP/1.1 200 \r\nContent-Length: 65537\r\n\r\n"]);
+        let declared = request_answered_with(&[b"HTTP/1.1 200 \r\nContent-Length: 65537\r\n\r\n"]);
         assert!(matches!(declared, Err(ApiError::Io(_))));
         assert!(parse_response(&vec![b'a'; MAX_RESPONSE + 1]).is_err());
         assert_eq!(
@@ -227,7 +224,7 @@ mod tests {
 
     #[test]
     fn a_silent_server_times_out() {
-        let result = exchange(&[]);
+        let result = request_answered_with(&[]);
         assert!(matches!(
             result,
             Err(ApiError::Interrupted(Interruption::TimedOut))
@@ -261,7 +258,7 @@ mod tests {
             client: client.as_fd(),
             deadline: Instant::now() + Duration::from_millis(30),
         };
-        let result = HttpConnection::open(Path::new("/nonexistent/socket"), &vigil);
+        let result = HttpConnection::open_when_listening(Path::new("/nonexistent/socket"), &vigil);
         assert!(matches!(
             result,
             Err(ApiError::Interrupted(Interruption::TimedOut))

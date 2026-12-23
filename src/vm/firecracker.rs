@@ -1,5 +1,3 @@
-//! The requests that the service sends to Firecracker.
-
 mod http;
 
 use std::fmt;
@@ -29,8 +27,7 @@ pub enum ApiRequest<'a> {
         memory: MemoryMib,
     },
     AddVsock,
-    /// The guest stays paused.
-    LoadSnapshot,
+    LoadPausedSnapshot,
     StartInstance,
     ResumeVm,
 }
@@ -48,7 +45,7 @@ impl ApiRequest<'_> {
             Self::AddDrive { name, .. } => ("PUT", format!("/drives/{name}")),
             Self::SetMachine { .. } => ("PUT", "/machine-config".to_owned()),
             Self::AddVsock => ("PUT", "/vsock".to_owned()),
-            Self::LoadSnapshot => ("PUT", "/snapshot/load".to_owned()),
+            Self::LoadPausedSnapshot => ("PUT", "/snapshot/load".to_owned()),
             Self::StartInstance => ("PUT", "/actions".to_owned()),
             Self::ResumeVm => ("PATCH", "/vm".to_owned()),
         };
@@ -77,7 +74,7 @@ impl ApiRequest<'_> {
                 "guest_cid": 3,
                 "uds_path": VSOCK_SOCKET,
             }),
-            Self::LoadSnapshot => json!({
+            Self::LoadPausedSnapshot => json!({
                 "snapshot_path": SNAPSHOT_STATE,
                 "mem_backend": {"backend_type": "File", "backend_path": SNAPSHOT_MEMORY},
                 "resume_vm": false,
@@ -107,7 +104,7 @@ pub struct FirecrackerApi {
 impl FirecrackerApi {
     pub fn connect(socket: &Path, vigil: &Vigil<'_>) -> Result<Self, ApiError> {
         Ok(Self {
-            connection: HttpConnection::open(socket, vigil)?,
+            connection: HttpConnection::open_when_listening(socket, vigil)?,
         })
     }
 
@@ -201,7 +198,7 @@ mod tests {
     #[test]
     fn the_requests_of_a_restore() {
         assert_request(
-            &ApiRequest::LoadSnapshot,
+            &ApiRequest::LoadPausedSnapshot,
             "PUT /snapshot/load",
             &json!({
                 "snapshot_path": "/snapshot/state",

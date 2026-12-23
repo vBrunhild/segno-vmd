@@ -1,5 +1,3 @@
-//! One VM, from its start to its teardown.
-
 mod console;
 pub mod disks;
 mod firecracker;
@@ -13,7 +11,7 @@ use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
 use crate::config::{Config, Image, Snapshot};
-use crate::host::{CgroupParent, HostPaths, PathError, at};
+use crate::host::{CgroupParent, HostPaths, PathError};
 use crate::log::Event;
 use crate::registry::Reservation;
 
@@ -26,14 +24,13 @@ use self::stages::{MountedJail, StartPlan};
 
 pub use self::stages::RunningVm;
 
-/// The disk copy is not in it, because its time grows with the size of the disks.
-const START_LIMIT: Duration = Duration::from_secs(60);
-
 pub struct VmHost {
     pub config: Config,
     pub paths: HostPaths,
     pub cgroup_parent: CgroupParent,
     pub disks: DiskStore,
+    /// Not for the disk copy, because its time grows with the size of the disks.
+    pub start_limit: Duration,
 }
 
 pub struct StartFailure {
@@ -63,7 +60,7 @@ pub fn start(
         image,
         mode: start_mode(disks.kind(), image.snapshot.as_ref()),
         client,
-        deadline: Instant::now() + START_LIMIT,
+        deadline: Instant::now() + host.start_limit,
     };
     let console = ConsoleTail::default();
     let vm = VmGuard::new(host, reservation, disks, console.clone());
@@ -151,7 +148,9 @@ impl VmGuard {
             .process
             .insert(JailerProcess::spawn(&settings, self.console.clone())?);
 
-        at(host.config.jailer.path(), process.pidfd())
+        process
+            .pidfd()
+            .map_err(|error| PathError::new(host.config.jailer.path(), error))
     }
 
     const fn keep_disks(&mut self) {
@@ -176,12 +175,13 @@ impl Drop for VmGuard {
     fn drop(&mut self) {
         let mut process = self.process.take();
 
-        // This works while the jailer is still root. The service has no CAP_KILL,
-        // so it fails after the change of the user ID.
+        // Reaches the jailer while it is still root, also before it joins the cgroup.
+        // After the change of the user this fails, because the service has no CAP_KILL.
         if let Some(process) = &mut process {
             let _ = process.kill();
         }
-        // This works after the change of the user ID. The jailer joins the cgroup before it.
+
+        // Reaches the process of the VM user. The jailer joins the cgroup before it changes the user.
         self.finish_step(self.cgroup.kill());
         self.finish_step(process.map_or(Ok(()), JailerProcess::wait));
 
@@ -252,7 +252,6 @@ mod tests {
     use crate::registry::examples::registry;
     use crate::registry::{Registry, ReserveError};
 
-    /// A guard without a jail and without a process.
     struct Fixture {
         directory: PathBuf,
         paths: HostPaths,

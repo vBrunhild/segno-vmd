@@ -1,5 +1,3 @@
-//! Which VM IDs and slots are in use.
-
 use std::collections::BTreeMap;
 use std::num::NonZeroU16;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -88,7 +86,6 @@ fn lowest_free_slot(occupied: &BTreeMap<VmId, Occupancy>, max: NonZeroU16) -> Op
     })
 }
 
-/// Keeps the VM ID and the slot of one VM.
 pub struct Reservation {
     registry: Arc<Registry>,
     vm: VmId,
