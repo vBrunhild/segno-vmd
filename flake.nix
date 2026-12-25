@@ -4,14 +4,17 @@
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
     crane.url = "github:ipetkov/crane";
+
     rust-overlay = {
       url = "github:oxalica/rust-overlay";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+
     kani-src = {
       url = "git+https://github.com/model-checking/kani?ref=refs/tags/kani-0.69.0&submodules=1&shallow=1";
       flake = false;
     };
+
     kissat-src = {
       url = "github:arminbiere/kissat/rel-4.0.1";
       flake = false;
@@ -21,41 +24,40 @@
   outputs = {
     self,
     nixpkgs,
-    crane,
-    rust-overlay,
-    kani-src,
-    kissat-src,
-  }: let
-    packageFor = pkgs:
-      pkgs.callPackage ./nix/package.nix {craneLib = crane.mkLib pkgs;};
-
+    ...
+  } @ inputs: let
     system = "x86_64-linux";
     pkgs = nixpkgs.legacyPackages.${system};
-    craneLib = crane.mkLib pkgs;
     package = packageFor pkgs;
+    craneLib = inputs.crane.mkLib pkgs;
+
+    packageFor = pkgs:
+      pkgs.callPackage ./nix/package.nix {craneLib = inputs.crane.mkLib pkgs;};
+
     kissat = pkgs.kissat.overrideAttrs {
       version = "4.0.1";
-      src = kissat-src;
+      src = inputs.kissat-src;
     };
+
     kani = pkgs.callPackage ./nix/kani.nix {
       inherit kissat;
       crane = craneLib;
-      rust-bin = rust-overlay.lib.mkRustBin {} pkgs;
-      src = kani-src;
+      rust-bin = inputs.rust-overlay.lib.mkRustBin {} pkgs;
+      src = inputs.kani-src;
     };
   in {
     packages.${system}.default = package;
 
     devShells.${system}.default = pkgs.mkShell {
-      packages = with pkgs; [
-        bacon
-        cargo
-        cargo-tarpaulin
-        clippy
+      packages = [
+        pkgs.bacon
+        pkgs.cargo
+        pkgs.cargo-tarpaulin
+        pkgs.clippy
         kani
-        rust-analyzer
-        rustc
-        rustfmt
+        pkgs.rust-analyzer
+        pkgs.rustc
+        pkgs.rustfmt
       ];
 
       RUST_SRC_PATH = "${pkgs.rustPlatform.rustLibSrc}";
@@ -84,7 +86,6 @@
       kani = craneLib.mkCargoDerivation {
         inherit (package) src;
         pnameSuffix = "-kani";
-        # Kani cannot use dependencies that `rustc` built.
         cargoArtifacts = null;
         nativeBuildInputs = [kani];
         buildPhaseCargoCommand = "cargo kani";
