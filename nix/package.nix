@@ -16,4 +16,9 @@ craneLib.buildPackage {
   postInstall = ''
     wrapProgram $out/bin/segno-vmd --set PATH ${coreutils}/bin
   '';
+
+  meta = {
+    license = lib.licenses.mit;
+    mainProgram = "segno-vmd";
+  };
 }

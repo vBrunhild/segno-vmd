@@ -267,3 +267,7 @@ nix flake check
 
 `nix flake check` runs the lints, the unit tests, the Kani proofs and a NixOS test with real nested VMs.
 Nix sees only files that Git tracks.
+
+## License
+
+[MIT](LICENSE)
