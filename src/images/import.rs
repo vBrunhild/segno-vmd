@@ -12,20 +12,37 @@ use crate::host::{PathError, flush};
 use crate::tool::{self, ToolError};
 
 use super::id::{Digest, ImageId, InvalidDigest};
+use super::progress::{FileProgress, ImportProgress, ProgressDisplay, Stage};
 use super::spec::{Manifest, SourceFileName, SourceImage};
 use super::store::ImageStore;
 
 const SPEC_FILE: &str = "image.json";
 const SPEC_LIMIT: u64 = 64 * 1024;
 
-pub fn import(store: &ImageStore, directory: &Path) -> Result<ImageId, ImportError> {
+pub fn import(
+    store: &ImageStore,
+    directory: &Path,
+    display: ProgressDisplay,
+) -> Result<ImageId, ImportError> {
     let change = store.lock_for_change()?;
     let source = SourceDirectory::open(directory)?;
     let spec = source.read_spec()?;
+    let file_count_with_manifest = spec.file_count() + 1;
+    let mut progress = ImportProgress::new(display, file_count_with_manifest);
 
     let staged = change.stage()?;
-    let manifest = spec.try_map(|part, name| source.copy(&name, &staged.files().path_of(part)))?;
-    let id = write_manifest(&manifest, &staged.files().manifest())?;
+    let manifest = spec.try_map(|part, name| {
+        source.copy(
+            &name,
+            &staged.files().path_of(part),
+            &progress.next_file(part),
+        )
+    })?;
+    let id = write_manifest(
+        &manifest,
+        &staged.files().manifest(),
+        &progress.next_file("manifest"),
+    )?;
     staged.publish(&id)?;
 
     Ok(id)
@@ -82,46 +99,80 @@ impl SourceDirectory {
         serde_json::from_slice(&json).map_err(ImportError::InvalidSpec)
     }
 
-    fn copy(&self, name: &SourceFileName, target: &Path) -> Result<Digest, ImportError> {
+    fn copy(
+        &self,
+        name: &SourceFileName,
+        target: &Path,
+        progress: &FileProgress,
+    ) -> Result<Digest, ImportError> {
         let source = self.open_file(name.as_ref())?;
+        let source_size = size(&source, &self.path.join(name))?;
 
-        // `std::fs::copy` does not keep the holes of a disk.
-        tool::run(
-            Command::new("cp")
-                .args(["--sparse=always", "--reflink=auto", "--", "/dev/stdin"])
-                .arg(target)
-                .stdin(source),
-        )
-        .map_err(|error| ImportError::Copy {
-            source: self.path.join(name),
-            error,
-        })?;
+        progress
+            .show_during(
+                Stage::Copy {
+                    source_size,
+                    target,
+                },
+                || {
+                    // `std::fs::copy` does not keep the holes of a disk.
+                    tool::run(
+                        Command::new("cp")
+                            .args(["--sparse=always", "--reflink=auto", "--", "/dev/stdin"])
+                            .arg(target)
+                            .stdin(source),
+                    )
+                },
+            )
+            .map_err(|error| ImportError::Copy {
+                source: self.path.join(name),
+                error,
+            })?;
 
-        seal(target)
+        seal(target, progress)
     }
 }
 
-fn write_manifest(manifest: &Manifest, target: &Path) -> Result<ImageId, ImportError> {
+fn write_manifest(
+    manifest: &Manifest,
+    target: &Path,
+    progress: &FileProgress,
+) -> Result<ImageId, ImportError> {
     // Cannot fail: a manifest has only strings and numbers.
     let json = serde_json::to_vec(manifest).expect("a manifest is valid JSON");
     fs::write(target, json).map_err(|error| PathError::new(target, error))?;
 
-    seal(target).map(ImageId::new)
+    seal(target, progress).map(ImageId::new)
 }
 
 /// The digest is from the stored file, because the source can change after the copy.
-fn seal(file: &Path) -> Result<Digest, ImportError> {
+fn seal(file: &Path, progress: &FileProgress) -> Result<Digest, ImportError> {
     // VM users read these files through bind mounts.
     fs::set_permissions(file, Permissions::from_mode(0o444))
         .map_err(|error| PathError::new(file, error))?;
-    flush(file)?;
+    progress.show_during(Stage::Flush, || flush(file))?;
 
-    hash(file)
+    hash(file, progress)
 }
 
-fn hash(path: &Path) -> Result<Digest, ImportError> {
+fn size(file: &File, path: &Path) -> Result<u64, PathError> {
+    file.metadata()
+        .map(|facts| facts.len())
+        .map_err(|error| PathError::new(path, error))
+}
+
+fn hash(path: &Path, progress: &FileProgress) -> Result<Digest, ImportError> {
     let file = File::open(path).map_err(|error| PathError::new(path, error))?;
-    let output = tool::run(Command::new("sha256sum").stdin(file)).map_err(ImportError::Hash)?;
+    let size = size(&file, path)?;
+    let input = file
+        .try_clone()
+        .map_err(|error| PathError::new(path, error))?;
+
+    let output = progress
+        .show_during(Stage::Check { size, file: &file }, || {
+            tool::run(Command::new("sha256sum").stdin(input))
+        })
+        .map_err(ImportError::Hash)?;
 
     let hex = output
         .split(|byte| *byte == b' ')
@@ -207,7 +258,7 @@ mod tests {
         }
 
         fn import(&self) -> Result<ImageId, ImportError> {
-            import(&self.store, &self.source)
+            import(&self.store, &self.source, ProgressDisplay::Hidden)
         }
 
         fn refusal(&self) -> String {
@@ -413,7 +464,7 @@ mod tests {
         let result = fixture.directory.join("result");
         symlink(&fixture.source, &result).unwrap();
 
-        import(&fixture.store, &result).unwrap();
+        import(&fixture.store, &result, ProgressDisplay::Hidden).unwrap();
     }
 
     #[test]

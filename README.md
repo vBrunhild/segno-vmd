@@ -53,6 +53,7 @@ sha256:9f2c…
 ```
 
 The command copies the image into a store that only root can reach, and prints the image ID.
+A large image can take several minutes. In a terminal, the command shows its progress.
 The import is the approval: the client can start each image in the store, and no other image.
 
 **Import only if the client cannot change the files, the directory or any parent directory.**

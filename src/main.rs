@@ -24,7 +24,7 @@ use std::process::ExitCode;
 use rustix::process::geteuid;
 
 use crate::host::{HostPaths, PathError};
-use crate::images::{ImageId, ImageStore, ImportError, InvalidDigest};
+use crate::images::{ImageId, ImageStore, ImportError, InvalidDigest, ProgressDisplay};
 use crate::log::Event;
 use crate::remove::RemoveError;
 use crate::vm::disks::DiskStore;
@@ -110,7 +110,7 @@ impl AdminCommand {
 
         match self {
             Self::Import { directory } => {
-                let id = images::import(&images, &directory)?;
+                let id = images::import(&images, &directory, ProgressDisplay::for_stderr())?;
                 println!("{id}");
             }
             Self::Remove { image } => {

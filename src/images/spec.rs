@@ -40,7 +40,24 @@ pub enum ImagePart<'a> {
     Disk(&'a DiskName),
 }
 
+impl fmt::Display for ImagePart<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Kernel => formatter.write_str("kernel"),
+            Self::Initrd => formatter.write_str("initrd"),
+            Self::Disk(name) => write!(formatter, "disk {name}"),
+        }
+    }
+}
+
 impl<File> ImageSpec<File> {
+    pub fn file_count(&self) -> usize {
+        let kernel = 1;
+        let initrd = usize::from(self.initrd.is_some());
+
+        kernel + initrd + self.disks.read_only.len() + self.disks.writable.len()
+    }
+
     pub fn try_map<Mapped, Error>(
         self,
         mut map: impl FnMut(ImagePart<'_>, File) -> Result<Mapped, Error>,
