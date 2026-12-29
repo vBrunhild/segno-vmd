@@ -17,6 +17,7 @@ Commands, files and output of agents go directly from the worker to the VM. They
 
 One JSON object per line, one response per request.
 
+- `resolve`: an image name. It returns the ID of the image that has this name now.
 - `start`: an image ID and a VM ID. It starts the VM and returns the path of its vsock socket and whether the VM was restarted.
 - `stop`: stops the VM of this connection and keeps its write disks.
 - `delete`: deletes the write disks of a stopped VM. Deleting a VM that does not exist succeeds, because the caller repeats it after a crash.
@@ -50,7 +51,8 @@ Rules:
 ## Images
 
 - Root imports images while the service runs, from any source. No change of the system configuration is necessary.
-- The client can start only images that root imported. It names an image by its ID, a hash of the complete content.
+- The client can start only images that root imported. It starts an image by its ID, a hash of the complete content.
+- Root gives each image a name at the import. A later import can move the name to another image. A VM keeps the image of its first start.
 - A stored image never changes. An image that the disks of a VM need cannot be removed.
 - An image has a kernel, an optional initrd, a kernel command line, read-only disks, write disks that are copied per VM, and a size in memory and CPUs.
 - The configuration limits the memory and the CPUs of an image. The service refuses to start if the configuration is invalid.

@@ -92,6 +92,10 @@ class Client:
             f"test $(wc -l < {self.directory}/out) -eq {self.posted - 1}"
         )
 
+    def resolves(self, name: str, image: str) -> None:
+        answer = self.send({"request": "resolve", "name": name})
+        assert answer == {"ok": True, "image": image}, answer
+
     def start(self, image: str, vm: str, restarted: bool) -> None:
         answer = self.send({"request": "start", "image": image, "vm": vm})
         expected = {
@@ -169,8 +173,8 @@ binary, config_file = found.groups()
 config = json.loads(machine.succeed(f"cat {config_file}"))
 
 
-def import_image(directory: str) -> str:
-    image = machine.succeed(f"segno-vmd import {directory}").strip()
+def import_image(directory: str, name: str = "other") -> str:
+    image = machine.succeed(f"segno-vmd import {name} {directory}").strip()
     assert re.fullmatch("sha256:[0-9a-f]{64}", image), image
     return image
 
@@ -185,11 +189,11 @@ def copy_source(directory: str) -> None:
     machine.succeed(f"cp -rL --no-preserve=mode {BOOT_SOURCE} {directory}")
 
 
-def import_variant(change) -> str:
+def import_variant(change, name: str = "other") -> str:
     directory = "/var/lib/variant"
     copy_source(directory)
     change(directory)
-    image = import_image(directory)
+    image = import_image(directory, name)
     machine.succeed(f"rm -r {directory}")
     return image
 
@@ -198,7 +202,7 @@ def import_with_private_modes() -> str:
     directory = "/var/lib/private-modes"
     copy_source(directory)
     machine.succeed(f"chmod 0600 {directory}/*")
-    image = machine.succeed(f"(umask 077; segno-vmd import {directory})").strip()
+    image = machine.succeed(f"(umask 077; segno-vmd import boot {directory})").strip()
     machine.succeed(f"rm -r {directory}")
     return image
 
@@ -239,6 +243,7 @@ TOO_MANY_CPUS = import_variant(with_spec(cpus=2))
 
 with subtest("an import sets each mode"):
     expected = [" d 700 0", ".admin.lock f 600 0"]
+    expected += [".name-boot f 600 0", ".name-other f 600 0"]
     for image in [BOOT, LARGE, BROKEN, TOO_MUCH_MEMORY, TOO_MANY_CPUS]:
         name = image.removeprefix("sha256:")
         expected += [f"{name} d 700 0", f"{name}/disks d 700 0"]
@@ -250,7 +255,7 @@ with subtest("an import sets each mode"):
     assert state == "700 root", state
 
 with subtest("the names and modes of the source do not change the ID"):
-    assert import_image(BOOT_SOURCE) == BOOT
+    assert import_image(BOOT_SOURCE, "boot") == BOOT
 
 with subtest("a hostile image directory leaves the store unchanged"):
     secret = "/var/lib/secret"
@@ -261,7 +266,7 @@ with subtest("a hostile image directory leaves the store unchanged"):
         copy_source(hostile)
         change(hostile)
         before = store_listing()
-        output = machine.fail(f"timeout 10 segno-vmd import {hostile} 2>&1")
+        output = machine.fail(f"timeout 10 segno-vmd import hostile {hostile} 2>&1")
         assert message in output, (message, output)
         assert store_listing() == before, (message, before)
         machine.succeed(f"rm -r {hostile}")
@@ -285,6 +290,12 @@ with subtest("a hostile image directory leaves the store unchanged"):
     refused_import(name_outside, "not the name of a file in the image directory")
     refused_import(replace_with("mkfifo vmlinux"), "vmlinux: not a regular file")
     refused_import(replace_with("true"), "vmlinux: No such file or directory")
+
+with subtest("an invalid image name is refused"):
+    before = store_listing()
+    output = machine.fail(f"segno-vmd import ../app {BOOT_SOURCE} 2>&1").strip()
+    assert output == "segno-vmd: invalid image name: ../app", output
+    assert store_listing() == before
 
 with subtest("invalid configuration is refused"):
 
@@ -367,6 +378,8 @@ with subtest("refused requests"):
         client.refused(line, "invalid_request")
     unknown = f"sha256:{'0' * 64}"
     client.refused({"request": "start", "image": unknown, "vm": "a"}, "unknown_image")
+    client.refused({"request": "resolve", "name": "unknown"}, "unknown_image")
+    client.refused({"request": "resolve", "name": "../app"}, "invalid_request")
     for image in [TOO_MUCH_MEMORY, TOO_MANY_CPUS]:
         client.refused({"request": "start", "image": image, "vm": "a"}, "image_too_large")
 
@@ -397,7 +410,7 @@ with subtest("the client user cannot use the image store"):
     for command in [f"ls {IMAGES}", f"cat {stored(BOOT)}/manifest.json"]:
         machine.succeed(command)
         machine.fail(f"runuser -u segno -- {command}")
-    for command in [f"import {BOOT_SOURCE}", f"remove {TOO_MANY_CPUS}"]:
+    for command in [f"import boot {BOOT_SOURCE}", f"remove {TOO_MANY_CPUS}"]:
         output = machine.fail(f"runuser -u segno -- segno-vmd {command} 2>&1")
         assert "root" in output, output
     machine.succeed(f"test -e {stored(TOO_MANY_CPUS)}/manifest.json")
@@ -679,6 +692,18 @@ with subtest("an image is removed only when no VM needs it"):
     output = machine.fail(f"segno-vmd remove {spare} 2>&1").strip()
     assert output == "segno-vmd: the image is not in the store", output
 
+with subtest("a name moves to a new image while the service runs"):
+    second.resolves("boot", BOOT)
+    old = import_variant(with_spec(memoryMib=252), "moving")
+    second.resolves("moving", old)
+    new = import_variant(with_spec(memoryMib=251), "moving")
+    second.resolves("moving", new)
+
+    machine.succeed(f"segno-vmd remove {old}")
+    second.resolves("moving", new)
+    machine.succeed(f"segno-vmd remove {new}")
+    second.refused({"request": "resolve", "name": "moving"}, "unknown_image")
+
 with subtest("a change of the source after the import does not reach the VM"):
     pid = main_pid()
     source = "/var/lib/changing"
@@ -782,14 +807,14 @@ with subtest("a kill during an import"):
     # `KillMode=process` keeps the `cp` alive, as a kill from a shell does.
     machine.succeed(
         "systemd-run --unit=import --collect --property=KillMode=process"
-        f" /run/current-system/sw/bin/segno-vmd import {source}"
+        f" /run/current-system/sw/bin/segno-vmd import killed {source}"
     )
     wait_for_the_stopped_copy()
     machine.succeed("systemctl kill -s KILL --kill-whom=main import")
     machine.wait_until_fails("systemctl is-active import", timeout=30)
     machine.succeed("pgrep -x cp", f"ls -d {IMAGES}/.new-*")
 
-    image = import_image(source)
+    image = import_image(source, "killed")
     machine.succeed(f"rm -r {source}", "pkill -KILL -x cp")
     machine.wait_until_fails("pgrep -x cp", timeout=30)
     machine.succeed(f"segno-vmd remove {image}")

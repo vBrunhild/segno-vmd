@@ -9,6 +9,7 @@ use std::process::Command;
 use rustix::fs::{Mode, OFlags, open, openat};
 
 use crate::host::{PathError, flush};
+use crate::names::ImageName;
 use crate::tool::{self, ToolError};
 
 use super::id::{Digest, ImageId, InvalidDigest};
@@ -21,6 +22,7 @@ const SPEC_LIMIT: u64 = 64 * 1024;
 
 pub fn import(
     store: &ImageStore,
+    name: &ImageName,
     directory: &Path,
     display: ProgressDisplay,
 ) -> Result<ImageId, ImportError> {
@@ -44,6 +46,7 @@ pub fn import(
         &progress.next_file("manifest"),
     )?;
     staged.publish(&id)?;
+    change.assign_name(name, &id)?;
 
     Ok(id)
 }
@@ -226,6 +229,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::names::examples::image_name;
 
     struct Fixture {
         directory: PathBuf,
@@ -258,7 +262,12 @@ mod tests {
         }
 
         fn import(&self) -> Result<ImageId, ImportError> {
-            import(&self.store, &self.source, ProgressDisplay::Hidden)
+            import(
+                &self.store,
+                &image_name("app"),
+                &self.source,
+                ProgressDisplay::Hidden,
+            )
         }
 
         fn refusal(&self) -> String {
@@ -380,7 +389,7 @@ mod tests {
         assert_eq!(fixture.import().unwrap(), id);
 
         assert_eq!(inode(), first);
-        assert_eq!(fixture.stored(), [".admin.lock", id.hex()]);
+        assert_eq!(fixture.stored(), [".admin.lock", ".name-app", id.hex()]);
     }
 
     #[test]
@@ -464,7 +473,13 @@ mod tests {
         let result = fixture.directory.join("result");
         symlink(&fixture.source, &result).unwrap();
 
-        import(&fixture.store, &result, ProgressDisplay::Hidden).unwrap();
+        import(
+            &fixture.store,
+            &image_name("app"),
+            &result,
+            ProgressDisplay::Hidden,
+        )
+        .unwrap();
     }
 
     #[test]
@@ -476,6 +491,6 @@ mod tests {
 
         let id = fixture.import().unwrap();
 
-        assert_eq!(fixture.stored(), [".admin.lock", id.hex()]);
+        assert_eq!(fixture.stored(), [".admin.lock", ".name-app", id.hex()]);
     }
 }

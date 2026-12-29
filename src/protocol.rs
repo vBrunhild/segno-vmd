@@ -7,11 +7,12 @@ use std::str::Utf8Error;
 use serde::{Deserialize, Serialize};
 
 use crate::images::ImageId;
-use crate::names::VmId;
+use crate::names::{ImageName, VmId};
 
 #[derive(PartialEq, Eq, Debug, Deserialize)]
 #[serde(tag = "request", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    Resolve { name: ImageName },
     Start { image: ImageId, vm: VmId },
     // A struct variant, because serde accepts extra fields on a unit variant.
     Stop {},
@@ -103,6 +104,7 @@ pub enum RequestError {
 }
 
 pub enum Response {
+    Resolved { image: ImageId },
     Started { vsock: PathBuf, restarted: bool },
     Done,
     Error(RequestError),
@@ -111,6 +113,8 @@ pub enum Response {
 #[derive(Serialize)]
 struct Reply<'a> {
     ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    image: Option<&'a ImageId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     vsock: Option<&'a Path>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -123,11 +127,16 @@ impl Response {
     pub fn to_line(&self) -> String {
         let done = Reply {
             ok: true,
+            image: None,
             vsock: None,
             restarted: None,
             error: None,
         };
         let reply = match self {
+            Self::Resolved { image } => Reply {
+                image: Some(image),
+                ..done
+            },
             Self::Started { vsock, restarted } => Reply {
                 vsock: Some(vsock),
                 restarted: Some(*restarted),
@@ -151,10 +160,16 @@ impl Response {
 mod tests {
     use super::*;
     use crate::images::examples::image_id;
-    use crate::names::examples::vm_id;
+    use crate::names::examples::{image_name, vm_id};
 
     #[test]
     fn each_request_parses() {
+        assert_eq!(
+            parse_request(br#"{"request":"resolve","name":"app"}"#).unwrap(),
+            Request::Resolve {
+                name: image_name("app")
+            }
+        );
         let image = image_id('a');
         let start = format!(r#"{{"request":"start","image":"{image}","vm":"run-7"}}"#);
         assert_eq!(
@@ -176,7 +191,8 @@ mod tests {
 
     #[test]
     fn bad_requests_are_refused() {
-        let refused: [&[u8]; 10] = [
+        let refused: [&[u8]; 11] = [
+            br#"{"request":"resolve","name":"../app"}"#,
             br#"{"request":"start","image":"agent","vm":"a"}"#,
             br#"{"request":"reboot"}"#,
             br#"{"request":"delete","vm":"a","path":"/x"}"#,
@@ -211,7 +227,14 @@ mod tests {
         let image = image_id('a');
         let mismatch =
             format!(r#"{{"ok":false,"error":{{"type":"image_mismatch","image":"{image}"}}}}"#);
+        let resolved = format!(r#"{{"ok":true,"image":"{image}"}}"#);
         let cases = [
+            (
+                Response::Resolved {
+                    image: image.clone(),
+                },
+                resolved.as_str(),
+            ),
             (
                 Response::Error(RequestError::ImageMismatch { image }),
                 mismatch.as_str(),

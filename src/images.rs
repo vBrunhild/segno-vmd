@@ -7,7 +7,7 @@ mod store;
 pub use self::id::{ImageId, InvalidDigest};
 pub use self::import::{ImportError, import};
 pub use self::progress::ProgressDisplay;
-pub use self::store::{ImageStore, LeasedImage, OpenImageError};
+pub use self::store::{ImageStore, LeasedImage, OpenImageError, ResolveError};
 
 #[cfg(test)]
 pub mod examples {

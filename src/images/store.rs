@@ -2,14 +2,18 @@
 
 use std::fmt;
 use std::fs::{self, File, OpenOptions, TryLockError};
+use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::host::{PathError, create_directory, flush, remove_tree, remove_unfinished};
+use crate::names::ImageName;
 use crate::trusted_file::{UntrustedFile, VmReadableFile};
 
-use super::id::ImageId;
+use super::id::{ImageId, InvalidDigest};
 use super::spec::{Image, ImageLimits, ImagePart, Manifest};
+
+const NAME_PREFIX: &str = ".name-";
 
 pub struct ImageStore {
     directory: PathBuf,
@@ -24,6 +28,21 @@ impl ImageStore {
         ImageFiles {
             directory: self.directory.join(id.hex()),
         }
+    }
+
+    fn name_file(&self, name: &ImageName) -> PathBuf {
+        self.directory.join(format!("{NAME_PREFIX}{name}"))
+    }
+
+    /// Takes no lock, because a name changes with one rename.
+    pub fn resolve(&self, name: &ImageName) -> Result<ImageId, ResolveError> {
+        let path = self.name_file(name);
+        let text = fs::read_to_string(&path).map_err(|error| match error.kind() {
+            io::ErrorKind::NotFound => ResolveError::Unknown,
+            _ => ResolveError::Read(PathError::new(&path, error)),
+        })?;
+
+        ImageId::try_from(text).map_err(ResolveError::Damaged)
     }
 
     pub fn open(&self, id: &ImageId, limits: &ImageLimits) -> Result<LeasedImage, OpenImageError> {
@@ -129,6 +148,13 @@ impl Drop for UseLock {
         // After a failure, the lock ends when the last copy closes.
         let _ = self.file.unlock();
     }
+}
+
+#[derive(Debug)]
+pub enum ResolveError {
+    Unknown,
+    Damaged(InvalidDigest),
+    Read(PathError),
 }
 
 #[derive(Debug)]
@@ -241,6 +267,16 @@ impl StoreChange<'_> {
         Ok(staged)
     }
 
+    pub fn assign_name(&self, name: &ImageName, id: &ImageId) -> Result<(), PathError> {
+        let unfinished = self.store.directory.join(".new-name");
+        write_private_file(&unfinished, &id.to_string())?;
+
+        let path = self.store.name_file(name);
+        fs::rename(&unfinished, &path).map_err(|error| PathError::new(&path, error))?;
+
+        flush(&self.store.directory)
+    }
+
     pub fn try_exclude_starts(&self) -> Result<Option<StartsExcluded<'_>>, PathError> {
         let lock = UseLock::try_exclusive(&self.store.directory)?;
 
@@ -249,6 +285,19 @@ impl StoreChange<'_> {
             lock,
         }))
     }
+}
+
+fn write_private_file(path: &Path, text: &str) -> Result<(), PathError> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(|error| PathError::new(path, error))?;
+
+    file.write_all(text.as_bytes())
+        .and_then(|()| file.sync_all())
+        .map_err(|error| PathError::new(path, error))
 }
 
 pub struct StartsExcluded<'a> {
@@ -261,8 +310,11 @@ impl StartsExcluded<'_> {
         self.store.files_of(id).exist()
     }
 
+    /// The names go first, so a name never belongs to a missing image.
     /// The rename comes before the removal, so an image is never stored in part.
     pub fn remove(self, id: &ImageId) -> Result<(), PathError> {
+        self.remove_names(id)?;
+
         let image = self.store.files_of(id).directory;
         let trash = self.store.directory.join(".trash");
 
@@ -272,6 +324,32 @@ impl StartsExcluded<'_> {
         // The removal of a large image must not delay a start.
         drop(self.lock);
         remove_tree(&trash)
+    }
+
+    fn remove_names(&self, id: &ImageId) -> Result<(), PathError> {
+        let directory = &self.store.directory;
+        let failed = |error| PathError::new(directory, error);
+        let id = id.to_string();
+
+        for entry in fs::read_dir(directory).map_err(failed)? {
+            let entry = entry.map_err(failed)?;
+            let is_name = entry
+                .file_name()
+                .as_encoded_bytes()
+                .starts_with(NAME_PREFIX.as_bytes());
+            if !is_name {
+                continue;
+            }
+
+            let path = entry.path();
+            let recorded = fs::read(&path).map_err(|error| PathError::new(&path, error))?;
+
+            if recorded == id.as_bytes() {
+                fs::remove_file(&path).map_err(|error| PathError::new(&path, error))?;
+            }
+        }
+
+        flush(directory)
     }
 }
 
@@ -341,6 +419,7 @@ mod tests {
     use super::*;
     use crate::images::id::examples::image_id;
     use crate::images::spec::examples::{cpus, memory};
+    use crate::names::examples::image_name;
 
     struct Fixture {
         store: ImageStore,
@@ -403,6 +482,41 @@ mod tests {
         let fixture = Fixture::new("unknown");
 
         assert!(matches!(fixture.refusal('b'), OpenImageError::Unknown));
+    }
+
+    #[test]
+    fn a_name_moves_to_the_image_of_its_last_import() {
+        let fixture = Fixture::new("name");
+        let store = &fixture.store;
+        let name = image_name("app");
+
+        assert!(matches!(store.resolve(&name), Err(ResolveError::Unknown)));
+
+        let change = store.lock_for_change().unwrap();
+        for digit in ['b', 'a'] {
+            change.assign_name(&name, &image_id(digit)).unwrap();
+            assert_eq!(store.resolve(&name).unwrap(), image_id(digit));
+        }
+
+        let other = image_name("other");
+        change.assign_name(&other, &image_id('b')).unwrap();
+        let starts_excluded = change.try_exclude_starts().unwrap().unwrap();
+        starts_excluded.remove(&image_id('a')).unwrap();
+
+        assert!(matches!(store.resolve(&name), Err(ResolveError::Unknown)));
+        assert_eq!(store.resolve(&other).unwrap(), image_id('b'));
+    }
+
+    #[test]
+    fn a_damaged_name_is_not_unknown() {
+        let fixture = Fixture::new("damaged-name");
+        let name = image_name("app");
+        fs::write(fixture.store.name_file(&name), "sha256:a").unwrap();
+
+        assert!(matches!(
+            fixture.store.resolve(&name),
+            Err(ResolveError::Damaged(_))
+        ));
     }
 
     #[test]

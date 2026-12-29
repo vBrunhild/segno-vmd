@@ -48,13 +48,18 @@ An image is a directory with `image.json` and the files that it names.
 Any tool can make it. Root imports it while the service runs:
 
 ```
-$ sudo segno-vmd import ./my-image
+$ sudo segno-vmd import my-image ./my-image
 sha256:9f2c…
 ```
 
 The command copies the image into a store that only root can reach, and prints the image ID.
 A large image can take several minutes. In a terminal, the command shows its progress.
 The import is the approval: the client can start each image in the store, and no other image.
+
+The first argument is the name of the image. The client uses it to find the image ID.
+A name starts with a letter or a digit. It has only letters, digits and `-`, and at most 64 characters.
+An import with a used name moves the name to the new image. The old image stays in the store,
+and the VMs that have disks of it keep it. Note the ID of the old image, because you need it to remove the image.
 
 **Import only if the client cannot change the files, the directory or any parent directory.**
 Otherwise the client can replace the content after you looked at it.
@@ -139,7 +144,7 @@ cat > my-image/image.json <<'EOF'
   "writeDisks": []
 }
 EOF
-sudo segno-vmd import my-image
+sudo segno-vmd import my-image ./my-image
 ```
 
 ### Remove an image
@@ -147,6 +152,8 @@ sudo segno-vmd import my-image
 ```
 sudo segno-vmd remove sha256:9f2c…
 ```
+
+The command also removes the names of the image.
 
 The command refuses if the disks of a VM need the image, and names these VMs. Delete them first.
 It also refuses while a VM starts. Try again then.
@@ -167,7 +174,7 @@ If a stored image is damaged, a start answers `internal`. The event `image_damag
 
 1. Stop the service.
 2. Delete the directory of the image in `/var/lib/segno-vmd/images`. Its name is the ID without `sha256:`.
-3. Import the image again.
+3. Import the image again with the same name.
 4. Start the service.
 
 ## Protocol
@@ -176,12 +183,14 @@ The socket is `/run/segno-vmd/vmd.sock`.
 Send one JSON object per line. Each request gets one line as the answer.
 
 ```
+{"request":"resolve","name":"my-image"}
 {"request":"start","image":"sha256:9f2c…","vm":"run-7"}
 {"request":"stop"}
 {"request":"delete","vm":"run-7"}
 ```
 
 ```
+{"ok":true,"image":"sha256:9f2c…"}
 {"ok":true,"vsock":"/run/segno-vmd/vsock/run-7/vsock.sock","restarted":false}
 {"ok":true}
 {"ok":false,"error":{"type":"vm_limit_reached"}}
@@ -192,6 +201,8 @@ It has only letters, digits and `-`, and at most 64 characters.
 An image ID is `sha256:` and 64 lowercase hex digits.
 A line has at most 4096 bytes. After a longer line, the service closes the connection.
 
+- `resolve` answers with the ID of the image that has this name now.
+  Store the ID for the later starts of a VM, because its disks fit only that image.
 - `start` starts the VM. It answers when the VM runs.
   It does not wait for a program in the guest.
 - `stop` kills the VM of this connection, like power off. It keeps the write disks.
@@ -204,7 +215,7 @@ The VM stops when the connection closes. A half-closed connection counts as clos
 
 | Error type | Fields | Meaning |
 |---|---|---|
-| `unknown_image` | | The store has no image with this ID. |
+| `unknown_image` | | The store has no image with this ID or name. |
 | `image_mismatch` | `image` | The disks of this VM belong to the image in `image`. |
 | `image_too_large` | | The image needs more memory or CPUs than the configuration allows. |
 | `vm_already_running` | | A VM with this ID runs, starts, stops or is being deleted. |

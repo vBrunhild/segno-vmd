@@ -3,7 +3,7 @@ use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 
-use crate::images::{ImageId, ImageStore, OpenImageError};
+use crate::images::{ImageId, ImageStore, OpenImageError, ResolveError};
 use crate::log::Event;
 use crate::names::VmId;
 use crate::protocol::lines::{Line, LineReader};
@@ -93,6 +93,10 @@ impl Connection<'_> {
 
     fn answer(&mut self, line: &[u8]) -> Result<Response, RequestError> {
         match parse_request(line)? {
+            Request::Resolve { name } => {
+                let image = self.environment.images.resolve(&name)?;
+                Ok(Response::Resolved { image })
+            }
             Request::Start { image, vm } => self.start(&image, &vm),
             Request::Stop {} => {
                 self.running = None;
@@ -150,6 +154,20 @@ impl Connection<'_> {
         })?;
 
         Ok(Response::Done)
+    }
+}
+
+impl From<ResolveError> for RequestError {
+    fn from(error: ResolveError) -> Self {
+        match error {
+            ResolveError::Unknown => Self::UnknownImage,
+            ResolveError::Damaged(error) => Self::Internal {
+                reason: format!("damaged image name: {error}"),
+            },
+            ResolveError::Read(error) => Self::Internal {
+                reason: format!("image name: {}", error.io_error()),
+            },
+        }
     }
 }
 

@@ -26,12 +26,13 @@ use rustix::process::geteuid;
 use crate::host::{HostPaths, PathError};
 use crate::images::{ImageId, ImageStore, ImportError, InvalidDigest, ProgressDisplay};
 use crate::log::Event;
+use crate::names::{ImageName, InvalidImageName};
 use crate::remove::RemoveError;
 use crate::vm::disks::DiskStore;
 
 const USAGE: &str = "usage:
   segno-vmd serve <config.json>
-  segno-vmd import <directory>
+  segno-vmd import <name> <directory>
   segno-vmd remove <image-id>";
 
 fn main() -> ExitCode {
@@ -75,19 +76,18 @@ enum Command {
 
 impl Command {
     fn parse(arguments: &[OsString]) -> Option<Self> {
-        let [name, argument] = arguments else {
-            return None;
-        };
+        let (command, arguments) = arguments.split_first()?;
 
-        match name.to_str()? {
-            "serve" => Some(Self::Serve {
-                config_file: argument.into(),
+        match (command.to_str()?, arguments) {
+            ("serve", [config_file]) => Some(Self::Serve {
+                config_file: config_file.into(),
             }),
-            "import" => Some(Self::Admin(AdminCommand::Import {
-                directory: argument.into(),
+            ("import", [name, directory]) => Some(Self::Admin(AdminCommand::Import {
+                name: name.to_string_lossy().into_owned(),
+                directory: directory.into(),
             })),
-            "remove" => Some(Self::Admin(AdminCommand::Remove {
-                image: argument.to_string_lossy().into_owned(),
+            ("remove", [image]) => Some(Self::Admin(AdminCommand::Remove {
+                image: image.to_string_lossy().into_owned(),
             })),
             _ => None,
         }
@@ -95,7 +95,7 @@ impl Command {
 }
 
 enum AdminCommand {
-    Import { directory: PathBuf },
+    Import { name: String, directory: PathBuf },
     Remove { image: String },
 }
 
@@ -109,8 +109,10 @@ impl AdminCommand {
         let images = ImageStore::new(paths.images());
 
         match self {
-            Self::Import { directory } => {
-                let id = images::import(&images, &directory, ProgressDisplay::for_stderr())?;
+            Self::Import { name, directory } => {
+                let name = ImageName::try_from(name).map_err(AdminError::ImageName)?;
+                let display = ProgressDisplay::for_stderr();
+                let id = images::import(&images, &name, &directory, display)?;
                 println!("{id}");
             }
             Self::Remove { image } => {
@@ -127,6 +129,7 @@ enum AdminError {
     NotRoot,
     Path(PathError),
     Import(ImportError),
+    ImageName(InvalidImageName),
     ImageId(InvalidDigest),
     Remove(RemoveError),
 }
@@ -155,6 +158,7 @@ impl fmt::Display for AdminError {
             Self::NotRoot => formatter.write_str("only root can run this command"),
             Self::Path(error) => error.fmt(formatter),
             Self::Import(error) => error.fmt(formatter),
+            Self::ImageName(error) => error.fmt(formatter),
             Self::ImageId(error) => write!(formatter, "image ID: {error}"),
             Self::Remove(error) => error.fmt(formatter),
         }
